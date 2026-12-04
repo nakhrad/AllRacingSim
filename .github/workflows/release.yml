@@ -1,0 +1,52 @@
+name: Publish AllRacingSim ZIP
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.sha }}
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build and verify ZIP
+        run: |
+          python3 tools/package.py
+          unzip -tq dist/AllRacingSim.zip
+
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-$GITHUB_SHA"
+          archive="dist/AllRacingSim.zip"
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
+          latest=false
+          if [[ "$GITHUB_SHA" == "$main_sha" ]]; then latest=true; fi
+
+          if release=$(gh release view "$tag" --json isDraft,assets 2>/dev/null); then
+            if [[ $(jq -r .isDraft <<< "$release") == true ]]; then
+              gh release upload "$tag" "$archive" --clobber
+              gh release edit "$tag" --draft=false --latest="$latest"
+            elif ! jq -e '.assets | any(.name == "AllRacingSim.zip")' <<< "$release" >/dev/null; then
+              gh release upload "$tag" "$archive"
+            fi
+          else
+            commit_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+            gh release create "$tag" "$archive" --target "$GITHUB_SHA" --latest="$latest" \
+              --title "AllRacingSim build ${GITHUB_SHA:0:7}" \
+              --notes "Automated build of [${GITHUB_SHA:0:7}]($commit_url). Copy AllRacingSim.zip to your BeamNG mods folder."
+          fi

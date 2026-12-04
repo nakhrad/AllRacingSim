@@ -1,0 +1,19 @@
+{
+  "name": "AllRacingSim Practice",
+  "description": "Shows modeled tire temperature, wear, grip and pit service during AllRacingSim GT Practice.",
+  "author": "AllRacingSim",
+  "version": "0.2",
+  "directive": "allRacingSimPractice",
+  "domElement": "<all-racing-sim-practice></all-racing-sim-practice>",
+  "category": "Gameplay",
+  "types": ["ui.apps.categories.racing"],
+  "interactive": "no",
+  "css": {
+    "width": "296px",
+    "height": "248px",
+    "min-width": "240px",
+    "min-height": "220px",
+    "right": "20px",
+    "top": "132px"
+  }
+}

@@ -1,0 +1,87 @@
+{
+  "name": "AllRacingSim GT Club Race",
+  "description": "Race three opponents in matching Civetta Scintilla Race cars over two laps of the Hirochi Raceway Short Course.",
+  "author": "AllRacingSim",
+  "missionType": "aiRace",
+  "layers": [
+    {
+      "dir": "/gameplay/missions/hirochi_raceway/aiRace/001-Short/"
+    }
+  ],
+  "startTrigger": {
+    "type": "none",
+    "level": "hirochi_raceway"
+  },
+  "careerSetup": {
+    "showInCareer": false,
+    "showInFreeroam": false,
+    "defaultStarKeys": ["justFinish", "finishBronze", "finishSilver", "finishGold"],
+    "starsActive": {
+      "justFinish": true,
+      "finishBronze": true,
+      "finishSilver": true,
+      "finishGold": true
+    },
+    "starRewards": {}
+  },
+  "setupModules": {
+    "environment": {
+      "enabled": false,
+      "timeScale": 0
+    },
+    "traffic": {
+      "enabled": false
+    },
+    "vehicles": {
+      "enabled": true,
+      "includePlayerVehicle": false,
+      "vehicles": [
+        {
+          "model": "scintilla",
+          "config": "race",
+          "configPath": "vehicles/scintilla/race.pc"
+        }
+      ]
+    }
+  },
+  "missionTypeData": {
+    "startText": "Start fourth and race three matching Scintillas over two laps of Hirochi Raceway's Short Course.",
+    "raceFile": "/gameplay/missions/hirochi_raceway/aiRace/001-Short/race.race.json",
+    "mapPreviewMode": "none",
+    "lapCount": 2,
+    "smartStartPlace": true,
+    "playerStartIndex": 4,
+    "vehicleGroupActive": true,
+    "vehicleGroupFile": "/gameplay/missions/hirochi_raceway/aiRace/allRacingSim-gtClubRace/racers.vehGroup.json",
+    "shuffleGroup": false,
+    "vehicleGroupByClassActive": false,
+    "vehicleGroupByClass": "auto",
+    "vehiclePerformanceOffset": 5,
+    "vehicleFilters": {},
+    "prefabActive": true,
+    "camPathActive": true,
+    "useGroundmarkers": false,
+    "damageFailActive": true,
+    "damageFailText": "missions.aiRace.general.damageFail",
+    "damageLimit": 10000,
+    "stoppedLimit": 5,
+    "allowFlip": false,
+    "allowRecover": false,
+    "flipLimit": 0,
+    "recoverLimit": 0,
+    "racerCount": 3,
+    "minRacerCount": 3,
+    "maxRacerCount": 3,
+    "racerAggression": 0.82,
+    "racerSkill": 0.95,
+    "racerRandomnessScale": 0.15,
+    "racerAwareness": true,
+    "racerRubberbandMode": false,
+    "racerRough": false,
+    "goalLaps": 2,
+    "goalTime": 180,
+    "goalCollisionsLimit": 1,
+    "goalCollisionsTarget": 5,
+    "goalRecoveries": 0
+  }
+}

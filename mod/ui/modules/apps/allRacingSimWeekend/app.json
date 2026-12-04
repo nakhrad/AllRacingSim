@@ -1,0 +1,19 @@
+{
+  "name": "AllRacingSim Weekend Timing",
+  "description": "Shows the GT Sprint weekend clock, track state, pit service and crew on track.",
+  "author": "AllRacingSim",
+  "version": "0.4",
+  "directive": "allRacingSimWeekend",
+  "domElement": "<all-racing-sim-weekend></all-racing-sim-weekend>",
+  "category": "Gameplay",
+  "types": ["ui.apps.categories.racing"],
+  "interactive": "no",
+  "css": {
+    "width": "320px",
+    "height": "216px",
+    "min-width": "260px",
+    "min-height": "180px",
+    "right": "20px",
+    "top": "132px"
+  }
+}

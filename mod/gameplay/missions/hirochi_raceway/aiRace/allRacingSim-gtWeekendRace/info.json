@@ -1,0 +1,92 @@
+{
+  "name": "AllRacingSim GT Sprint Weekend Race",
+  "description": "Race three matching Scintillas. Form up for the rolling start and pit for four tires and a driver change during the window.",
+  "author": "AllRacingSim",
+  "missionType": "aiRace",
+  "layers": [
+    {
+      "dir": "/gameplay/missions/hirochi_raceway/aiRace/001-Short/"
+    }
+  ],
+  "startTrigger": {
+    "type": "none",
+    "level": "hirochi_raceway"
+  },
+  "careerSetup": {
+    "showInCareer": false,
+    "showInFreeroam": false,
+    "defaultStarKeys": [
+      "justFinish",
+      "finishBronze",
+      "finishSilver",
+      "finishGold"
+    ],
+    "starsActive": {
+      "justFinish": true,
+      "finishBronze": true,
+      "finishSilver": true,
+      "finishGold": true
+    },
+    "starRewards": {}
+  },
+  "setupModules": {
+    "environment": {
+      "enabled": false,
+      "timeScale": 0
+    },
+    "traffic": {
+      "enabled": false
+    },
+    "vehicles": {
+      "enabled": true,
+      "includePlayerVehicle": false,
+      "vehicles": [
+        {
+          "model": "scintilla",
+          "config": "race",
+          "configPath": "vehicles/scintilla/race.pc"
+        }
+      ]
+    }
+  },
+  "missionTypeData": {
+    "startText": "Complete a formation lap below 80 km/h in grid order. Race when the green flag is shown at the line, obey Race Control, and stop for four tires and a driver change during the pit window.",
+    "raceFile": "/gameplay/missions/hirochi_raceway/aiRace/001-Short/race.race.json",
+    "mapPreviewMode": "none",
+    "lapCount": 240,
+    "smartStartPlace": true,
+    "playerStartIndex": 4,
+    "vehicleGroupActive": true,
+    "vehicleGroupFile": "/gameplay/missions/hirochi_raceway/aiRace/allRacingSim-gtWeekendRace/racers.vehGroup.json",
+    "shuffleGroup": false,
+    "vehicleGroupByClassActive": false,
+    "vehicleGroupByClass": "auto",
+    "vehiclePerformanceOffset": 5,
+    "vehicleFilters": {},
+    "prefabActive": true,
+    "camPathActive": true,
+    "useGroundmarkers": false,
+    "damageFailActive": false,
+    "damageFailText": "missions.aiRace.general.damageFail",
+    "damageLimit": 10000,
+    "stoppedLimit": 0,
+    "allowFlip": false,
+    "allowRecover": false,
+    "flipLimit": 0,
+    "recoverLimit": 0,
+    "racerCount": 3,
+    "minRacerCount": 3,
+    "maxRacerCount": 3,
+    "racerAggression": 0.82,
+    "racerSkill": 0.95,
+    "racerRandomnessScale": 0.15,
+    "racerAwareness": true,
+    "racerRubberbandMode": false,
+    "racerRough": false,
+    "goalLaps": 1,
+    "goalTime": 3600,
+    "goalCollisionsLimit": 1,
+    "goalCollisionsTarget": 5,
+    "goalRecoveries": 0
+  }
+}

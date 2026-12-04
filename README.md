@@ -8,7 +8,7 @@ The built-in GT Sprint championship uses the stock Civetta Scintilla Race (Seque
 
 The mod was tested with **BeamNG.drive 0.40.6** through Steam on native Fedora. The built-in events use stock game content.
 
-1. Get `AllRacingSim.zip` by [building it from source](#build-from-source).
+1. Download [AllRacingSim.zip](https://github.com/nakhrad/AllRacingSim/releases/latest/download/AllRacingSim.zip) from the latest GitHub release, or [build it from source](#build-from-source).
 2. Copy the ZIP, still zipped, into the `mods` directory in your BeamNG user folder. On native Linux, the default is `~/.local/share/BeamNG/BeamNG.drive/current/mods/`. [BeamNG user folder guide](https://documentation.beamng.com/support/userfolder/)
 3. Launch BeamNG normally and open **More → AllRacingSim** from the main menu.
 
@@ -64,6 +64,8 @@ python3 tools/package.py
 ```
 
 The packager uses the Python standard library and writes `dist/AllRacingSim.zip`. Copy the ZIP into your BeamNG user folder to test it.
+
+GitHub Actions packages pushes to `main` and attaches the ZIP to a [GitHub release](https://github.com/nakhrad/AllRacingSim/releases).
 
 | Path | Contents |
 | --- | --- |

@@ -1,0 +1,946 @@
+local M = {}
+
+local practice = require("/lua/ge/extensions/allRacingSim/practice")
+local pitLayout = require("/lua/ge/extensions/allRacingSim/pitLayout")
+local raceControl = require("/lua/ge/extensions/allRacingSim/raceControl")
+local raceAiPit = require("/lua/ge/extensions/allRacingSim/raceAiPit")
+local safetyCar = require("/lua/ge/extensions/allRacingSim/safetyCar")
+local trackLimits = require("/lua/ge/extensions/allRacingSim/trackLimits")
+
+local finishWindowSeconds = 180
+local returnWindowSeconds = 180
+local cooldownLimitKph = 80
+local parkingSpeed = 0.5
+local parkingSeconds = 1
+local teamPaints = {kestrel = "Rosso", alder = "Blu Belize", mason = "Giallo Metallizzato"}
+local entry, exit = pitLayout.entry, pitLayout.exit
+local gateHalfWidth = pitLayout.gateHalfWidth
+local session
+
+local function message(text)
+  ui_message(text, 5, "allRacingSimWeekend")
+end
+
+local function setAiLimit(vehicle, speed)
+  if not vehicle then return end
+  local command = speed and string.format("ai.setSpeed(%.3f); ai.setSpeedMode('limit')", speed)
+    or "ai.setSpeed(nil); ai.setSpeedMode('off')"
+  vehicle:queueLuaCommand(command)
+end
+
+local function speedingPenalty(s, centiKmh)
+  -- Article 28.11 applies these first-offence brackets. The leniency and greater
+  -- penalty remain deterministic for subsequent stops in the absence of stewards.
+  local excess = centiKmh - s.pitSpeedKph * 100
+  if s.pitRules.enforceSpeed == false or excess <= 0 then return 0 end
+  if s.pitRules.fixedSpeedPenaltySeconds and s.pitRules.fixedSpeedPenaltySeconds > 0 then
+    return s.pitRules.fixedSpeedPenaltySeconds * 1000
+  end
+  if excess < 200 then return 5000 end
+  if excess <= 500 then return 10000 end
+  if excess <= 1000 then return 15000 end
+  return 20000 -- The event uses a fixed race-time conversion for a drive-through.
+end
+
+local function elapsed(s, timestamp)
+  return s.startAt and math.max(0,
+    (timestamp or s.playerFinishAt or s.playerRetiredAt or s.race.time) - s.startAt - s.control.suspendedSeconds) or 0
+end
+
+local function recordPenalty(s, code, label, milliseconds, outcome, detail, id)
+  id = id or s.playerId
+  local opponentPit = raceAiPit.getCar(s.aiPit, id)
+  local driverName = id == s.playerId and s.driverName or s.opponentNames[id]
+  if opponentPit and opponentPit.service and opponentPit.service.driverChanged then
+    driverName = s.opponentReliefs[id] or driverName
+  end
+  local incident = {
+    code = code,
+    label = label,
+    seconds = milliseconds / 1000,
+    outcome = outcome,
+    lap = #s.laps[id] + 1,
+    elapsedSeconds = s.startAt and elapsed(s) or math.max(0, s.race.time - s.formationStartedAt),
+    phase = s.startAt and "race" or "formation",
+    driverName = driverName,
+    detail = detail,
+    source = "measured"
+  }
+  local penalties = s.penalties[id]
+  penalties[#penalties + 1] = incident
+  return incident
+end
+
+local function recordFormationPenalty(s, id, code, label, detail)
+  if s.formationPenalties[id] or s.formationPenaltySeconds <= 0 then return end
+  s.formationPenalties[id] = true
+  recordPenalty(s, code, label, s.formationPenaltySeconds * 1000, "time_penalty", detail, id)
+  if id == s.playerId then message(string.format("%s | %d-second time penalty.", label, s.formationPenaltySeconds)) end
+end
+
+local function recordTrackLimit(s, id, event, revision)
+  if revision then
+    local incident = event.penalty
+    if incident then
+      incident.code, incident.label, incident.detail = "CORNER_CUT", "Corner cutting", event.detail
+      local seconds = s.trackRules.cornerCutSeconds or 5
+      incident.outcome, incident.seconds = seconds > 0 and "time_penalty" or "warning", seconds
+      if id == s.playerId then
+        message(seconds > 0 and string.format("Corner cutting | %d-second time penalty.", seconds)
+          or "Corner cutting | Lap time invalidated.")
+      end
+    end
+    return
+  end
+
+  local laps = s.laps[id]
+  local lapNumber = #laps + 1
+  s.trackInvalid[id][event.nativeLap] = true
+  for index, lap in ipairs(laps) do
+    if lap.nativeLap == event.nativeLap then
+      lap.lapTime = nil
+      lapNumber = index
+      s.bestLap[id] = nil
+      for _, candidate in ipairs(laps) do
+        if candidate.lapTime and candidate.lapTime > 0 then
+          s.bestLap[id] = math.min(s.bestLap[id] or candidate.lapTime, candidate.lapTime)
+        end
+      end
+      break
+    end
+  end
+
+  local offences = (s.trackOffences[id] or 0) + 1
+  s.trackOffences[id] = offences
+  local warningRate = s.trackRules.warningsPerPenalty or 3
+  local seconds = warningRate > 0 and offences % warningRate == 0 and (s.trackRules.timePenaltySeconds or 5) or 0
+  local label = seconds > 0 and "Repeated track limits" or "Track-limits warning"
+  local incident = recordPenalty(s, "TRACK_LIMITS", label, seconds * 1000,
+    seconds > 0 and "time_penalty" or "warning", event.detail, id)
+  incident.lap = lapNumber
+  event.penalty = incident
+  if id == s.playerId then
+    message(label .. (seconds > 0 and string.format(" | %d-second time penalty.", seconds) or " | Lap time invalidated."))
+  end
+end
+
+local function drawPitLine(gate)
+  local x, y = gate.ny * gateHalfWidth, -gate.nx * gateHalfWidth
+  local color = ColorF(0.1, 0.85, 0.95, 0.9)
+  debugDrawer:drawLine(vec3(gate.x - x, gate.y - y, gate.z + 0.15), vec3(gate.x + x, gate.y + y, gate.z + 0.15), color)
+end
+
+local function releaseAi(s)
+  for _, id in ipairs(s.race.vehIds) do
+    if id ~= s.playerId then setAiLimit(getObjectByID(id)) end
+  end
+end
+
+local function leaderLaps(s)
+  local laps = 0
+  for _, entry in pairs(s.laps) do laps = math.max(laps, #entry) end
+  return laps
+end
+
+local function isLeader(s, id)
+  for otherId, other in pairs(s.race.states) do
+    if id ~= otherId and other.active and not s.retired[otherId] and #s.laps[otherId] > #s.laps[id] then return false end
+  end
+  -- The first car on the leading lap to cross after time expires takes the flag.
+  return true
+end
+
+local function hasPendingService(s, pit)
+  return s.mandatoryService and pit and pit.inPit and pit.entrySeconds and pit.entrySeconds >= s.pitOpenSeconds
+    and pit.entrySeconds < s.pitCloseSeconds or false
+end
+
+local function finishLap(s, race, id, endTime)
+  if s.finishers[id] or s.retired[id] then return end
+  local driver = race.states[id]
+  local formationLap = not s.formationCrossed[id]
+  s.formationCrossed[id] = true
+  local raceTime = elapsed(s, endTime)
+  local scored = not formationLap and s.startAt and s.control.mode ~= "red"
+    and (not s.checkeredAt or endTime <= s.checkeredAt + finishWindowSeconds)
+  local pole = s.initialOrder[1]
+  if not s.startAt and (id == pole.id or not race.states[pole.id].active or endTime - s.formationStartedAt >= 180) then
+    s.startAt = endTime
+    message("Green flag | The race is underway.")
+  end
+  if scored and isLeader(s, id) then raceControl.onLeaderLine(s.control) end
+  local reachedDistance = s.lapCount and #s.laps[id] + 1 >= s.lapCount
+  if scored and not s.checkeredAt and (reachedDistance or raceTime >= s.durationSeconds) and isLeader(s, id) then
+    s.checkeredAt = endTime
+    s.checkeredSeconds = raceTime
+    for _, otherId in ipairs(race.vehIds) do
+      if otherId ~= s.playerId and race.states[otherId].active and not s.retired[otherId] then
+        s.returnTeams[otherId] = true
+      end
+    end
+    raceControl.stop()
+    message("Chequered flag | Complete this lap.")
+  end
+
+  local plannedLaps = race.lapCount
+  -- A terminal native lap sends the player straight to the stock mission outro.
+  -- Keep the race running while the scored entrants drive back to the pits.
+  race.lapCount = math.max(plannedLaps, driver.currentLap + 2)
+  s.originalCompleteLap(race, id, endTime)
+  race.lapCount = plannedLaps
+  local lastLap = driver.historicTimes[#driver.historicTimes]
+  if scored and lastLap and lastLap.endTime == endTime then
+    local priorFinish = s.laps[id][#s.laps[id]]
+    local nativeLap = #driver.historicTimes
+    local validTime = not s.redCrossed[id] and not s.trackInvalid[id][nativeLap] and lastLap.lapTime or nil
+    s.laps[id][#s.laps[id] + 1] = {lapTime = validTime, elapsed = raceTime,
+      stintTime = priorFinish and raceTime - priorFinish.elapsed or lastLap.lapTime, nativeLap = nativeLap}
+    if validTime and validTime > 0 then
+      local best = s.bestLap[id]
+      s.bestLap[id] = math.min(best or validTime, validTime)
+    end
+    s.redCrossed[id] = nil
+    if s.checkeredAt and endTime >= s.checkeredAt then
+      local pit = raceAiPit.getCar(s.aiPit, id)
+      s.finishers[id] = {at = endTime, returnStatus = s.generic and "settled" or "returning", servicePending = hasPendingService(s, pit),
+        service = pit and pit.service and deepcopy(pit.service) or nil}
+      if id == s.playerId then
+        s.playerFinishAt = endTime
+        message(s.generic and "Finish recorded | Wait for the remaining cars to take the flag."
+          or "Finish recorded | Return to your pit box or save from the pause panel.")
+      elseif not s.generic then
+        raceAiPit.beginReturn(s.aiPit, id)
+      end
+    end
+  elseif not formationLap and not scored then
+    s.redCrossed[id] = true
+  end
+end
+
+local function assignOpponents(s, options)
+  local grid = options.grid
+  if grid and #grid == #s.initialOrder then
+    for index, slot in ipairs(s.initialOrder) do
+      if (grid[index].isPlayer == true) ~= (slot.id == s.playerId) then
+        grid = nil
+        break
+      end
+    end
+  else
+    grid = nil
+  end
+
+  local vehicleManager = extensions and extensions.core_vehicle_manager
+  local opponentIndex = 0
+  for index, slot in ipairs(s.initialOrder) do
+    local entry = grid and grid[index]
+    s.entries[slot.id] = entry
+    if slot.id ~= s.playerId then
+      opponentIndex = opponentIndex + 1
+      local team = entry and entry.id or (options.opponents or {})[opponentIndex]
+      s.opponents[slot.id] = team
+      s.opponentNames[slot.id] = entry and entry.name or nil
+      s.opponentReliefs[slot.id] = entry and entry.reliefDriverName or nil
+      local paintName = teamPaints[team]
+      if paintName and (not entry or not entry.model) and vehicleManager and vehicleManager.setVehicleColorsNames then
+        vehicleManager.setVehicleColorsNames(slot.id, {paintName})
+      end
+    end
+  end
+end
+
+function M.start(race, player, options)
+  if session and session.race == race then return true end
+  M.stop()
+  options = options or {}
+  local playerId = player:getID()
+  local startLine = race.path.pathnodes.objects[race.path.startNode]
+  if not startLine or not race.states[playerId] or #race.vehIds ~= (options.fieldSize or 4) then return false end
+  for _, id in ipairs(race.vehIds) do
+    if not race.states[id] or not getObjectByID(id) then return false end
+  end
+  local openRoute = options.generic and race.path.config.closed == false
+  local rolling = not openRoute and options.rollingStart ~= false
+  local startDirection = startLine.normal or player:getDirectionVector()
+  local sports = options.raceRules or {}
+  local pitRules = sports.pit or {}
+  local flags = sports.flags
+  local selectedSafety = options.safetyCar
+  local safetySettings = (flags or selectedSafety) and {model = selectedSafety and selectedSafety.model,
+    config = selectedSafety and selectedSafety.config, speedKph = flags and flags.safetyCarKph, pitSpeedKph = pitRules.speedKph}
+  local s = {
+    race = race,
+    playerId = playerId,
+    startLine = startLine,
+    originalCompleteLap = race.completeLap,
+    originalUpdateVehicle = race.updateVehicle,
+    wasRolling = race.path.config.rollingStart,
+    durationSeconds = options.durationSeconds or 3600,
+    lapCount = openRoute and 1 or options.lapCount,
+    generic = options.generic == true,
+    mandatoryService = options.generic ~= true and options.mandatoryService ~= false,
+    driverChange = options.driverChange ~= false,
+    formationSpeedKph = flags and flags.formationSpeedKph or 80,
+    formationPenaltySeconds = flags and flags.formationPenaltySeconds or 5,
+    pitRules = pitRules,
+    pitSpeedKph = pitRules.speedKph or 50,
+    trackRules = sports.trackLimits or {},
+    pitOpenSeconds = options.pitOpenSeconds or 1500,
+    pitCloseSeconds = options.pitCloseSeconds or 2100,
+    driverName = options.driverName or "You",
+    reliefDriverName = options.reliefDriverName or "Your teammate",
+    formationStartedAt = race.time,
+    seenStops = 0,
+    initialOrder = {},
+    entries = {},
+    opponents = {},
+    opponentNames = {},
+    opponentReliefs = {},
+    laps = {},
+    bestLap = {},
+    formationCrossed = {},
+    formationPenalties = {},
+    redCrossed = {},
+    aiLimits = {},
+    aiPitPenalties = {},
+    trackInvalid = {},
+    trackOffences = {},
+    penalties = {},
+    finishers = {},
+    retired = {},
+    returnTeams = {}
+  }
+  session = s
+  s.control = raceControl.new(race, playerId, message, function(id, code, label, penalty, detail)
+    recordPenalty(s, code, label, penalty, "time_penalty", detail, id)
+    if id == s.playerId then message(string.format("%s | %d-second time penalty.", label, penalty / 1000)) end
+  end, flags, not s.generic, safetySettings)
+
+  race.path.config.rollingStart = rolling
+  if not rolling then s.startAt = race.time end
+  for _, id in ipairs(race.vehIds) do
+    s.laps[id], s.penalties[id] = {}, {}
+    s.trackInvalid[id] = {}
+    local vehicle = getObjectByID(id)
+    if vehicle then
+      table.insert(s.initialOrder, {id = id, distance = (vehicle:getPosition() - startLine.pos):dot(startDirection)})
+      if rolling and id ~= playerId then
+        setAiLimit(vehicle, s.formationSpeedKph / 3.6)
+      end
+    end
+    local driver = race.states[id]
+    if rolling then
+      driver.waitingForRollingStart = true
+      driver.currentSegments = {}
+    else
+      s.formationCrossed[id] = true
+      if driver.waitingForRollingStart then
+        driver.waitingForRollingStart = false
+        driver.currentSegments = race.path.config.startSegments
+        race:findNextPathnodes(id)
+      end
+    end
+  end
+
+  table.sort(s.initialOrder, function(a, b)
+    if a.distance == b.distance then return a.id < b.id end
+    return a.distance > b.distance
+  end)
+  assignOpponents(s, options)
+  if s.trackRules.enabled ~= false then s.trackLimits = trackLimits.new(race) end
+  if not s.generic then
+    s.aiPit = raceAiPit.new(race, playerId, s.pitOpenSeconds, s.pitCloseSeconds, s.opponents,
+      s.mandatoryService, s.driverChange, s.pitSpeedKph)
+    if s.aiPit and (not flags or flags.safetyCar ~= false) then safetyCar.start(race, s.aiPit.route, safetySettings) end
+    practice.start(race, player)
+  end
+  race.completeLap = function(activeRace, id, endTime) finishLap(s, activeRace, id, endTime) end
+  race.updateVehicle = function(activeRace, id, dt)
+    if not s.finishers[id] and not s.retired[id] then s.originalUpdateVehicle(activeRace, id, dt) end
+  end
+
+  message(rolling and string.format("Formation lap | Maintain grid order and stay below %d km/h until green at the line.", s.formationSpeedKph)
+    or "Green flag | The race is underway.")
+  return true
+end
+
+local function capAi(s, id, speed)
+  local limit = speed and math.floor(speed / 2 + 0.5) * 2 or false
+  if s.aiLimits[id] == limit then return end
+  s.aiLimits[id] = limit
+  local vehicle = getObjectByID(id)
+  if vehicle then
+    setAiLimit(vehicle, limit and limit / 3.6 or nil)
+    vehicle:queueLuaCommand("ai.setAvoidCars('on')")
+  end
+end
+
+local function observeRollingStart(s)
+  for index, slot in ipairs(s.initialOrder) do
+    local car = getObjectByID(slot.id)
+    if car then
+      local speed = car:getVelocity():length() * 3.6
+      local limit = s.formationSpeedKph
+      if speed > limit + 6 then
+        recordFormationPenalty(s, slot.id, "FORMATION_SPEED", "Formation speeding",
+          string.format("%.1f km/h recorded during the %d km/h formation lap.", speed, limit))
+      end
+      local previousSlot = s.initialOrder[index - 1]
+      local ahead = previousSlot and getObjectByID(previousSlot.id)
+      if ahead then
+        local separation = ahead:getPosition() - car:getPosition()
+        if separation:squaredLength() < 60 ^ 2 then
+          local along = separation:dot(ahead:getDirectionVector())
+          limit = math.min(limit, math.max(0, ahead:getVelocity():length() * 3.6 + (along - 8) * 1.7))
+          if along < -5 and ahead:getVelocity():length() > 2 then
+            recordFormationPenalty(s, slot.id, "FORMATION_ORDER", "Formation order violation",
+              string.format("The car passed the car ahead before green (%.1f m).", -along))
+          end
+        end
+      end
+      if slot.id ~= s.playerId then capAi(s, slot.id, limit) end
+    end
+  end
+end
+
+local function updatePit(s, player, dt)
+  local position = player:getPosition()
+  local raceElapsed = elapsed(s)
+  if s.mandatoryService and not s.windowAnnounced and raceElapsed >= s.pitOpenSeconds then
+    s.windowAnnounced = true
+    message(s.driverChange and "Pit window open | Change all four tires and hand over to your teammate."
+      or "Pit window open | Change all four tires.")
+  elseif s.mandatoryService and not s.closeAnnounced and raceElapsed >= s.pitCloseSeconds then
+    s.closeAnnounced = true
+    message("Pit window closed.")
+  end
+
+  local entryFraction = pitLayout.crossing(s.previousPosition, position, entry)
+  if not s.inPit and entryFraction then
+    s.inPit = true
+    s.entrySeconds = math.max(0, raceElapsed - dt * (1 - entryFraction))
+    s.entryUnderRed = s.control.mode == "red"
+    s.pitViolation = 0
+    s.pitIncident = nil
+    s.pitPeak = 0
+    message(string.format("Pit lane | %d km/h speed limit.", s.pitSpeedKph))
+  end
+  local speed = s.inPit and math.floor(player:getVelocity():length() * 360 + 0.5) or 0
+  local penalty = speedingPenalty(s, speed)
+  if penalty > 0 and speed > s.pitPeak then
+    s.pitPeak = speed
+    local outcome = penalty == 20000 and (s.pitRules.fixedSpeedPenaltySeconds or 0) == 0 and "drive_through_converted" or "time_penalty"
+    local detail = string.format("Peak %.2f km/h in a %d km/h pit lane.", speed / 100, s.pitSpeedKph)
+    if s.pitIncident then
+      s.pitIncident.seconds = penalty / 1000
+      s.pitIncident.outcome = outcome
+      s.pitIncident.detail = detail
+    else
+      s.pitIncident = recordPenalty(s, "PIT_SPEED", "Pit-lane speeding", penalty, outcome, detail)
+    end
+  end
+  if penalty > (s.pitViolation or 0) then
+    s.pitViolation = penalty
+    if penalty == 20000 and (s.pitRules.fixedSpeedPenaltySeconds or 0) == 0 then
+      message("Pit speeding | Drive-through converted to a 20-second time penalty.")
+    else
+      message(string.format("Pit speeding | %d-second time penalty.", penalty / 1000))
+    end
+  end
+
+  local stops = practice.getState().pit.stops
+  if s.mandatoryService and stops > s.seenStops then
+    s.seenStops = stops
+    local entrySeconds = s.entrySeconds
+    if s.inPit and entrySeconds and entrySeconds >= s.pitOpenSeconds and entrySeconds < s.pitCloseSeconds
+        and not s.entryUnderRed and not s.service then
+      s.service = {entrySeconds = entrySeconds, fourTiresChanged = true, driverChanged = s.driverChange}
+      if s.driverChange then s.driverName = s.reliefDriverName end
+      message(s.driverChange and ("Mandatory service complete | " .. s.driverName .. " begins the second stint.")
+        or "Mandatory service complete | Fresh tires fitted.")
+    elseif not s.service then
+      message("This stop does not count toward the mandatory pit window.")
+    end
+  end
+
+  if s.inPit and pitLayout.crossing(s.previousPosition, position, exit) then
+    local seconds = s.pitRules.closedExitPenaltySeconds or 20
+    if not s.pitExitOpen and s.pitRules.enforceClosedExit ~= false and seconds > 0 then
+      recordPenalty(s, "PIT_EXIT_CLOSED", "Leaving a closed pit exit", seconds * 1000,
+        seconds == 20 and "drive_through_converted" or "time_penalty",
+        "The car crossed the pit exit while Race Control closed it.")
+      message(string.format("Closed pit exit | %d-second time penalty.", seconds))
+    end
+    s.inPit = false
+    s.entrySeconds = nil
+  end
+  s.previousPosition = position
+
+  local box = vec3(pitLayout.x, pitLayout.y, pitLayout.z)
+  if (position - box):squaredLength() < 220 ^ 2 then
+    drawPitLine(entry)
+    drawPitLine(exit)
+  end
+end
+
+local function checkAiPitSpeed(s, id, pit)
+  if not pit or not pit.visit or not pit.entrySeconds then return end
+  local observed = s.aiPitPenalties[id]
+  if not observed or observed.visit ~= pit.visit then
+    observed = {visit = pit.visit}
+    s.aiPitPenalties[id] = observed
+  end
+  local seconds = s.pitRules.closedExitPenaltySeconds or 20
+  if pit.closedExit and not observed.closedExit and s.pitRules.enforceClosedExit ~= false and seconds > 0 then
+    observed.closedExit = true
+    recordPenalty(s, "PIT_EXIT_CLOSED", "Leaving a closed pit exit", seconds * 1000,
+      seconds == 20 and "drive_through_converted" or "time_penalty",
+      "The car crossed the pit exit while Race Control closed it.", id)
+  end
+  local centiKmh = math.floor((pit.peakKph or 0) * 100 + 0.5)
+  local milliseconds = speedingPenalty(s, centiKmh)
+  if milliseconds <= 0 then return end
+  local outcome = milliseconds == 20000 and (s.pitRules.fixedSpeedPenaltySeconds or 0) == 0 and "drive_through_converted" or "time_penalty"
+  local detail = string.format("Peak %.2f km/h in a %d km/h pit lane.", centiKmh / 100, s.pitSpeedKph)
+  if observed.speeding then
+    observed.speeding.seconds = milliseconds / 1000
+    observed.speeding.outcome = outcome
+    observed.speeding.detail = detail
+  else
+    observed.speeding = recordPenalty(s, "PIT_SPEED", "Pit-lane speeding", milliseconds, outcome, detail, id)
+  end
+end
+
+local function stopRetiredDriver(s, id, vehicle, reason)
+  s.retired[id] = reason
+  local driver = s.race.states[id]
+  if id == s.playerId then
+    s.playerRetiredAt = s.race.time
+  else
+    driver.active = false
+    if vehicle and not raceAiPit.stopInPitLane(s.aiPit, id, vehicle, reason) then
+      vehicle:queueLuaCommand("ai.setMode('stop')")
+    end
+  end
+  -- The native race cleanup resolves the vehicle without checking for nil.
+  if not vehicle then driver.isAiVeh = false end
+end
+
+local function playerParking(s, player, dt)
+  local finish = s.finishers[s.playerId]
+  if not player then return "unavailable" end
+  local position = player:getPosition()
+  if pitLayout.crossing(s.previousPosition, position, entry) then s.inPit = true end
+  if pitLayout.crossing(s.previousPosition, position, exit) then s.inPit = false end
+  s.previousPosition = position
+
+  local dx, dy = position.x - pitLayout.x, position.y - pitLayout.y
+  local distanceSq = dx * dx + dy * dy
+  if distanceSq <= pitLayout.approachRadius ^ 2 then
+    drawPitLine(entry)
+    drawPitLine(exit)
+  end
+  local inBox = pitLayout.isInReturnArea(player)
+  if inBox then s.inPit = true end
+  local stationary = inBox and player:getVelocity():length() <= parkingSpeed
+  s.playerStationaryFor = stationary and (s.playerStationaryFor or 0) + dt or 0
+  if s.playerStationaryFor >= parkingSeconds then
+    if finish.returnStatus ~= "parked" then message("Parked | Wait for the remaining cars to return.") end
+    return "parked"
+  end
+  return "returning"
+end
+
+local function updateReturn(s, player, dt, recoveringPlayer)
+  local now = s.race.time
+  local unfinishedAt = s.checkeredAt + finishWindowSeconds
+  local deadline = now
+  local settled = true
+  for _, id in ipairs(s.race.vehIds) do
+    local driver = s.race.states[id]
+    local vehicle = id == s.playerId and player or getObjectByID(id)
+    local finish = s.finishers[id]
+    if id == s.playerId and player and recoveringPlayer then
+      -- Let the tow finish before closing the session, even past the in-lap deadline.
+      settled = false
+    elseif finish then
+      local status = finish.returnStatus
+      if status == "returning" or (id == s.playerId and status == "parked") then
+        if id == s.playerId then
+          status = playerParking(s, vehicle, dt)
+        elseif vehicle then
+          status = raceAiPit.getReturnStatus(s.aiPit, id) or "unavailable"
+        else
+          driver.isAiVeh = false
+          status = "unavailable"
+        end
+        local parkBy = finish.at + returnWindowSeconds
+        if status == "returning" then
+          if now >= parkBy then
+            status = "timed_out"
+            if id ~= s.playerId and vehicle then
+              local reason = "The car could not complete its return to the pit box."
+              if not raceAiPit.stopInPitLane(s.aiPit, id, vehicle, reason) then vehicle:queueLuaCommand("ai.setMode('stop')") end
+            end
+          else
+            settled = false
+            deadline = math.max(deadline, parkBy)
+          end
+        end
+        finish.returnStatus = status
+      end
+    elseif not s.retired[id] then
+      if not vehicle or not driver.active then
+        local pit = raceAiPit.getCar(s.aiPit, id)
+        stopRetiredDriver(s, id, vehicle, pit and pit.retireReason or "Car retired before taking the chequered flag.")
+      elseif now >= unfinishedAt then
+        stopRetiredDriver(s, id, vehicle, "Car did not reach the line before the chequered-flag deadline.")
+      else
+        settled = false
+        deadline = math.max(deadline, unfinishedAt + (s.generic and 0 or returnWindowSeconds))
+      end
+    end
+  end
+  s.returnRemaining = math.max(0, deadline - now)
+
+  if settled then
+    local finish = s.finishers[s.playerId]
+    s.finishStatus = finish and "finished" or "retired"
+    s.finishReason = s.retired[s.playerId]
+    if finish and not s.generic and finish.returnStatus ~= "parked" then
+      s.finishReason = "Pit return incomplete. The measured race finish stands."
+    end
+    s.finalResult = M.result()
+  end
+end
+
+function M.update(dt, recoveringPlayer)
+  local s = session
+  if not s or s.finishStatus or not dt or dt <= 0 then return end
+  local player = getObjectByID(s.playerId)
+  if not s.checkeredAt and (not player or not s.race.states[s.playerId].active) then
+    local reason = player and "The race vehicle retired." or "The race vehicle is unavailable."
+    stopRetiredDriver(s, s.playerId, player, reason)
+    s.finishStatus, s.finishReason = "retired", s.retired[s.playerId]
+    s.finalResult = M.result()
+    return
+  end
+  if player and not s.generic and not s.checkeredAt then safetyCar.drawBay(player:getPosition()) end
+
+  if not s.startAt then
+    observeRollingStart(s)
+    return
+  end
+  local wasRed = s.control.mode == "red"
+  if not s.checkeredAt then
+    local function readyToRestart()
+      if not s.inPit or player:getVelocity():length() > 1 then return false end
+      for id, driver in pairs(s.race.states) do
+        if id ~= s.playerId and driver.active and not driver.complete then
+          local pit = raceAiPit.getCar(s.aiPit, id)
+          if pit and not pit.parked then return false end
+        end
+      end
+      return true
+    end
+    raceControl.update(s.control, dt, function(id)
+      if id == s.playerId then return s.inPit end
+      local pit = raceAiPit.getCar(s.aiPit, id)
+      return pit and pit.inPit
+    end, s.aiPit and s.aiPit.route, not s.generic and readyToRestart or nil)
+  end
+  local red = s.control.mode == "red"
+  if red and not wasRed then
+    for _, id in ipairs(s.race.vehIds) do s.redCrossed[id] = true end
+  end
+  s.pitExitOpen = s.generic or s.checkeredAt ~= nil or not red and raceControl.isPitExitOpen(s.control, exit)
+  local courseLimit = not s.checkeredAt and raceControl.getAiCourseLimit(s.control) or nil
+  raceAiPit.update(s.aiPit, dt, elapsed(s, s.race.time), not red and not s.checkeredAt, s.pitExitOpen, courseLimit, red)
+  for _, id in ipairs(s.race.vehIds) do
+    if id ~= s.playerId then
+      local pit = raceAiPit.getCar(s.aiPit, id)
+      local finish = s.finishers[id]
+      if not finish and not s.retired[id] then checkAiPitSpeed(s, id, pit) end
+      if pit and pit.retireReason and not finish then s.retired[id] = pit.retireReason end
+      if pit and pit.active then
+        s.aiLimits[id] = nil -- Pit routing owns the car until it rejoins.
+      elseif not s.retired[id] then
+        if finish and (s.generic or finish.returnStatus == "returning") then
+          capAi(s, id, cooldownLimitKph)
+        elseif not finish then
+          capAi(s, id, not s.checkeredAt and s.control.caps[id] or nil)
+        end
+      end
+    end
+  end
+  if player and not s.generic and not s.playerFinishAt and not s.retired[s.playerId] then
+    if not red or s.inPit and not s.entryUnderRed then practice.update(dt) end
+    updatePit(s, player, dt)
+  end
+  trackLimits.update(s.trackLimits, dt, function(id)
+    if red or s.finishers[id] or s.retired[id] or not s.formationCrossed[id] then return true end
+    if id == s.playerId then return s.inPit end
+    local pit = raceAiPit.getCar(s.aiPit, id)
+    return pit and pit.inPit
+  end, function(id, _, event, revision)
+    recordTrackLimit(s, id, event, revision)
+  end)
+  if s.checkeredAt then updateReturn(s, player, dt, recoveringPlayer) end
+end
+
+function M.onTireService(vehicleId, token, success)
+  if session then raceAiPit.onTireService(session.aiPit, vehicleId, token, success) end
+end
+
+function M.onAiRepairTelemetry(vehicleId, token, report)
+  if session then raceAiPit.onRepairTelemetry(session.aiPit, vehicleId, token, report) end
+end
+
+function M.onAiRepairComplete(vehicleId, token, request, success)
+  if session then raceAiPit.onRepairComplete(session.aiPit, vehicleId, token, request, success) end
+end
+
+local function penaltySeconds(penalties)
+  local total = 0
+  for _, item in ipairs(penalties) do total = total + item.seconds end
+  return total
+end
+
+function M.canRepair()
+  return session ~= nil and not session.generic and session.control.mode ~= "red" and not session.playerFinishAt and not session.finishStatus
+end
+
+function M.isInPit()
+  return session ~= nil and session.inPit
+end
+
+function M.hasPlayerFinished()
+  return session ~= nil and session.playerFinishAt ~= nil
+end
+
+function M.isPlayerCoolingDown()
+  local s = session
+  local finish = s and s.finishers[s.playerId]
+  return finish ~= nil and finish.returnStatus == "returning" and not s.finishStatus
+end
+
+function M.getFinishStatus()
+  if session then return session.finishStatus, session.finishReason end
+end
+
+function M.getSpectators()
+  local s = session
+  local rows = {}
+  if not s then return rows end
+  for index, slot in ipairs(s.initialOrder) do
+    local id = slot.id
+    if id ~= s.playerId and getObjectByID(id) then
+      local entryInfo = s.entries[id]
+      local pit = raceAiPit.getCar(s.aiPit, id)
+      local finish = s.finishers[id]
+      local service = finish and finish.service or not finish and pit and pit.service
+      local name = s.opponentNames[id]
+      if service and service.driverChanged then name = s.opponentReliefs[id] or name end
+      local status = finish and finish.returnStatus or s.checkeredAt and "finishing" or "racing"
+      if s.retired[id] or not finish and not s.race.states[id].active then status = "retired" end
+      rows[#rows + 1] = {vehicleId = id, name = name or "Opponent " .. index,
+        team = entryInfo and entryInfo.team or s.opponents[id], carNumber = entryInfo and entryInfo.carNumber,
+        status = status}
+    end
+  end
+  return rows
+end
+
+local function getPitReturn(s)
+  if s.generic or not s.checkeredAt then return end
+  local parked, total = 0, 0
+  for id in pairs(s.returnTeams) do
+    total = total + 1
+    local finish = s.finishers[id]
+    if finish and finish.returnStatus == "parked" then parked = parked + 1 end
+  end
+  local finish = s.finishers[s.playerId]
+  return {parked = parked, total = total, playerParked = finish ~= nil and finish.returnStatus == "parked",
+    remainingSeconds = s.returnRemaining or finishWindowSeconds + returnWindowSeconds}
+end
+
+local function finishedPosition(s, id)
+  local position, completedLaps, finish = 1, #s.laps[id], s.finishers[id]
+  for otherId, laps in pairs(s.laps) do
+    local other = s.finishers[otherId]
+    if #laps > completedLaps or #laps == completedLaps and other and
+        (other.at < finish.at or other.at == finish.at and otherId < id) then
+      position = position + 1
+    end
+  end
+  return position
+end
+
+function M.getState()
+  local s = session
+  if not s then return nil end
+  local snapshot = not s.generic and practice.getState() or {pit = {}}
+  local driver = s.race.states[s.playerId]
+  local raceElapsed = elapsed(s)
+  local phase = "formation"
+  if s.finishStatus then phase = "complete"
+  elseif s.playerFinishAt then phase = "returning"
+  elseif s.checkeredAt then phase = "checkered"
+  elseif s.startAt then phase = "green" end
+
+  local pitStatus = snapshot.pit.status
+  local pitMessage = snapshot.pit.message
+  if s.mandatoryService and not s.startAt then
+    pitStatus, pitMessage = "closed", "The mandatory pit window starts after the formation lap."
+  elseif s.mandatoryService and snapshot.pit.status == "track" then
+    if s.service then
+      pitStatus, pitMessage = "completed", "Mandatory pit stop complete."
+    elseif raceElapsed < s.pitOpenSeconds then
+      pitStatus, pitMessage = "closed", "Mandatory pit window has not opened."
+    elseif raceElapsed >= s.pitCloseSeconds then
+      pitStatus, pitMessage = "closed", "Mandatory pit window has closed."
+    else
+      pitStatus, pitMessage = "open", string.format("Pit window open. Enter the marked pit road at %d km/h.", s.pitSpeedKph)
+    end
+  end
+  local pitReturn = getPitReturn(s)
+  if s.playerFinishAt and pitReturn then
+    if pitReturn.playerParked then
+      pitStatus, pitMessage = "parked", "Wait in your pit box while the other cars return."
+    else
+      pitStatus, pitMessage = "returning", "Return to your pit box or save from the pause panel."
+    end
+  elseif s.pitExitOpen == false then
+    pitMessage = "Pit exit closed. Wait for Race Control to reopen it."
+  end
+
+  local flag = s.control.flag or {code = "green", message = "Track clear."}
+  if not s.startAt then
+    flag = {code = "formation", label = "Formation lap", message = "Maintain grid order until green at the line.",
+      speedLimitKph = s.formationSpeedKph}
+  elseif s.checkeredAt then
+    local text = "Finish this lap."
+    if s.finishStatus then text = "Session complete."
+    elseif s.playerFinishAt then
+      text = s.generic and "Wait for the remaining cars to take the flag."
+        or pitReturn.playerParked and "Stay parked." or "Complete your in-lap."
+    end
+    flag = {code = "chequered", label = "Chequered flag", message = text}
+  end
+  local best = s.bestLap[s.playerId]
+  local position = driver.placement and driver.placement > 0 and driver.placement or nil
+  if s.playerFinishAt then position = finishedPosition(s, s.playerId) end
+
+  return {
+    phase = phase,
+    elapsedSeconds = raceElapsed,
+    durationSeconds = s.durationSeconds,
+    lapCount = s.lapCount,
+    remainingSeconds = math.max(0, s.durationSeconds - raceElapsed),
+    bestLapMs = best and math.floor(best * 1000 + 0.5) or nil,
+    completedLaps = #s.laps[s.playerId],
+    position = position,
+    pitStatus = pitStatus,
+    pitMessage = pitMessage,
+    pitRemainingSeconds = snapshot.pit.remainingSeconds,
+    driverChanged = s.service and s.service.driverChanged or false,
+    serviceCompleted = s.service ~= nil,
+    mandatoryService = s.mandatoryService,
+    driverChange = s.driverChange,
+    pitWindowOpenSeconds = s.mandatoryService and s.pitOpenSeconds or nil,
+    pitWindowCloseSeconds = s.mandatoryService and s.pitCloseSeconds or nil,
+    driverName = s.driverName,
+    flag = flag,
+    pitReturn = pitReturn,
+    speedLimitKph = s.inPit and s.pitSpeedKph or flag.speedLimitKph,
+    penalties = s.penalties[s.playerId],
+    penaltySeconds = penaltySeconds(s.penalties[s.playerId]),
+    tireStatus = snapshot.tireStatus,
+    tires = snapshot.tires
+  }
+end
+
+function M.result()
+  local s = session
+  if not s then return nil end
+  if s.finalResult then return deepcopy(s.finalResult) end
+  local driver = s.race.states[s.playerId]
+  local order = {}
+  for id, state in pairs(s.race.states) do
+    local laps = s.laps[id]
+    local lastLap = laps[#laps]
+    local paceLap = lastLap
+    for index = #laps - 1, 0, -1 do
+      if not paceLap or not s.trackInvalid[id][paceLap.nativeLap] then break end
+      paceLap = laps[index]
+    end
+    local best = s.bestLap[id]
+    local pit = raceAiPit.getCar(s.aiPit, id)
+    local finish = s.finishers[id]
+    local row = {
+      driverId = s.opponents[id],
+      isPlayer = id == s.playerId,
+      completedLaps = #laps,
+      elapsedMs = lastLap and math.floor(lastLap.elapsed * 1000 + 0.5) or nil,
+      position = state.placement or 0,
+      finished = finish ~= nil,
+      active = not finish and not s.retired[id] and state.active == true,
+      reason = s.retired[id] or pit and pit.retireReason,
+      bestLapMs = best and math.floor(best * 1000 + 0.5) or nil,
+      lastLapMs = paceLap and math.floor(paceLap.stintTime * 1000 + 0.5) or nil,
+      penalties = s.penalties[id],
+      timePenaltySeconds = penaltySeconds(s.penalties[id]),
+      pitTracked = pit ~= nil,
+      service = finish and finish.service or not finish and pit and pit.service or nil,
+      servicePending = finish and finish.servicePending or not finish and hasPendingService(s, pit) or false,
+      vehicleId = id,
+      finishAt = finish and finish.at
+    }
+    order[#order + 1] = row
+  end
+  table.sort(order, function(a, b)
+    if a.completedLaps ~= b.completedLaps then return a.completedLaps > b.completedLaps end
+    if a.finished ~= b.finished then return a.finished end
+    if a.finished then
+      if a.finishAt ~= b.finishAt then return a.finishAt < b.finishAt end
+      return a.vehicleId < b.vehicleId
+    end
+    if a.position ~= b.position then return a.position < b.position end
+    return a.vehicleId < b.vehicleId
+  end)
+  for index, row in ipairs(order) do
+    if row.finished then row.position = index end
+    row.vehicleId, row.finishAt = nil, nil
+  end
+
+  return deepcopy({
+    service = s.service,
+    completedLaps = #s.laps[s.playerId],
+    bestLapMs = s.bestLap[s.playerId] and math.floor(s.bestLap[s.playerId] * 1000 + 0.5) or nil,
+    leaderLaps = leaderLaps(s),
+    elapsedMs = math.floor(elapsed(s) * 1000 + 0.5),
+    chequeredMs = s.checkeredSeconds and math.floor(s.checkeredSeconds * 1000 + 0.5) or nil,
+    nativePlace = s.playerFinishAt and finishedPosition(s, s.playerId) or driver.placement,
+    order = order,
+    penalties = s.penalties[s.playerId],
+    timePenaltySeconds = penaltySeconds(s.penalties[s.playerId])
+  })
+end
+
+function M.stop()
+  if not session then return end
+  local s = session
+  session = nil
+  raceControl.stop()
+  raceAiPit.stop(s.aiPit)
+  practice.stop()
+  s.race.completeLap = s.originalCompleteLap
+  s.race.updateVehicle = s.originalUpdateVehicle
+  s.race.path.config.rollingStart = s.wasRolling
+  for _, id in ipairs(s.race.vehIds) do
+    if not getObjectByID(id) then s.race.states[id].isAiVeh = false end
+  end
+  releaseAi(s)
+end
+
+return M

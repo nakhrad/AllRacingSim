@@ -1,0 +1,62 @@
+{
+  "name": "AllRacingSim Timed Rivals",
+  "description": "Drive one standing-start lap of Hirochi Raceway. Your time is ranked against five simulated rivals.",
+  "author": "AllRacingSim",
+  "missionType": "timeTrial",
+  "layers": [{"dir": "/gameplay/missions/hirochi_raceway/timeTrial/003-shortcourse/"}],
+  "startTrigger": {"type": "none", "level": "hirochi_raceway"},
+  "careerSetup": {
+    "showInCareer": false,
+    "showInFreeroam": false,
+    "defaultStarKeys": ["justFinish"],
+    "starsActive": {"justFinish": true},
+    "starRewards": {}
+  },
+  "setupModules": {
+    "environment": {"enabled": false, "timeScale": 0},
+    "traffic": {"enabled": false},
+    "vehicles": {
+      "enabled": true,
+      "includePlayerVehicle": false,
+      "vehicles": [{"model": "scintilla", "config": "race", "configPath": "vehicles/scintilla/race.pc"}]
+    }
+  },
+  "missionTypeData": {
+    "closed": true,
+    "defaultLaps": 1,
+    "canChangeLapAmount": false,
+    "reversible": false,
+    "allowRollingStart": false,
+    "allowFlip": false,
+    "allowRecover": false,
+    "flipLimit": 0,
+    "flipPenalty": 0,
+    "recoverLimit": 0,
+    "recoverPenalty": 0,
+    "mapPreviewMode": "none",
+    "startScreenText": "Complete the lap to see how you placed against the simulated rivals in AllRacingSim.",
+    "bronzeDynamicLapTimeBase": 10,
+    "bronzeDynamicLapTimePerLap": 40,
+    "silverDynamicLapTimeBase": 8,
+    "silverDynamicLapTimePerLap": 35,
+    "goldDynamicLapTimeBase": 6,
+    "goldDynamicLapTimePerLap": 30,
+    "dynamicRewardsExponentForLaps": 1,
+    "bronzeTime": 120,
+    "bronzeTime2": 120,
+    "bronzeTime3": 120,
+    "silverTime": 90,
+    "silverTime2": 90,
+    "silverTime3": 90,
+    "goldTime": 70,
+    "goldTime2": 70,
+    "goldTime3": 70,
+    "justFinishPenalty": 0,
+    "bronzeTimePenalty": 0,
+    "silverTimePenalty": 0,
+    "goldTimePenalty": 0,
+    "bronzeTimeTotal": 120,
+    "silverTimeTotal": 90,
+    "goldTimeTotal": 70
+  }
+}

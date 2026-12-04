@@ -1,0 +1,10 @@
+{
+  "name": "AllRacingSim GT Club Grid",
+  "type": "custom",
+  "tags": [],
+  "data": [
+    { "model": "scintilla", "config": "race", "paintName": "Rosso" },
+    { "model": "scintilla", "config": "race", "paintName": "Blu Belize" },
+    { "model": "scintilla", "config": "race", "paintName": "Giallo Metallizzato" }
+  ]
+}
