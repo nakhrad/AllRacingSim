@@ -22,16 +22,21 @@ jobs:
           persist-credentials: false
 
       - name: Build and verify ZIP
+        id: package
+        shell: bash
         run: |
-          python3 tools/package.py
+          python3 tools/package.py --build-number "$GITHUB_RUN_NUMBER"
           unzip -tq dist/AllRacingSim.zip
+          version=$(unzip -p dist/AllRacingSim.zip allracingsim/version.json | jq -er '.version | strings')
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.package.outputs.version }}
         run: |
-          tag="build-$GITHUB_SHA"
+          tag="v$RELEASE_VERSION"
           archive="dist/AllRacingSim.zip"
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
           latest=false
@@ -47,6 +52,6 @@ jobs:
           else
             commit_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
             gh release create "$tag" "$archive" --target "$GITHUB_SHA" --latest="$latest" \
-              --title "AllRacingSim build ${GITHUB_SHA:0:7}" \
+              --title "AllRacingSim $RELEASE_VERSION" \
               --notes "Automated build of [${GITHUB_SHA:0:7}]($commit_url). Copy AllRacingSim.zip to your BeamNG mods folder."
           fi

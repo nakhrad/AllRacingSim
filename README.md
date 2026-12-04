@@ -65,7 +65,7 @@ python3 tools/package.py
 
 The packager uses the Python standard library and writes `dist/AllRacingSim.zip`. Copy the ZIP into your BeamNG user folder to test it.
 
-GitHub Actions packages pushes to `main` and attaches the ZIP to a [GitHub release](https://github.com/nakhrad/AllRacingSim/releases).
+The project version lives in [VERSION](VERSION). Update it when changing the major, minor, or patch version. GitHub Actions attaches the ZIP to a release on each push to `main` and adds its run number to the version, for example `v0.1.0+build.2`. The ZIP keeps the name `AllRacingSim.zip`, and the AllRacingSim menu shows the installed version. [GitHub releases](https://github.com/nakhrad/AllRacingSim/releases)
 
 | Path | Contents |
 | --- | --- |

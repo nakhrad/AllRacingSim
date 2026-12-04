@@ -44,10 +44,12 @@ for mode, event in pairs(events) do modeByMission[event.missionId] = mode end
 
 local profileDir = "/settings/allRacingSim/"
 local profilePath = profileDir .. "profile.json"
+local versionPath = "/allracingsim/version.json"
 local launchTimeoutSeconds = 120
 
 local profile
 local profileError
+local modVersion
 local sessionMode
 local activeRace
 local clubGridSize
@@ -130,6 +132,7 @@ function M.getState()
   local busy = weekend.isActive() or status == "launching" or status == "running"
   return {
     status = sessionMode == "weekend" and (weekend.isActive() and "running" or "ready") or status,
+    modVersion = modVersion,
     message = message,
     bestMs = timeTrial.bestMs,
     resultCount = timeTrial.resultCount,
@@ -457,6 +460,8 @@ end
 
 function M.onExtensionLoaded()
   setExtensionUnloadMode(M, "manual")
+  local metadata = FS:fileExists(versionPath) and jsonReadFile(versionPath)
+  modVersion = type(metadata) == "table" and type(metadata.version) == "string" and metadata.version or nil
   weekend.load()
   profile = loadProfile()
   if not profile then

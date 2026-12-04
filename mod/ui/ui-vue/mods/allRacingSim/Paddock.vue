@@ -2,7 +2,10 @@
   <main ref="paddock" class="ars-paddock" :class="{ 'ars-compact': compact }" v-bng-on-ui-nav:back="compact ? null : handleBack">
     <div class="ars-shell">
       <header class="ars-header">
-        <h1>AllRacingSim</h1>
+        <div>
+          <h1>AllRacingSim</h1>
+          <small v-if="!compact && state?.modVersion">Version {{ state.modVersion }}</small>
+        </div>
         <BngButton v-if="!compact" accent="outlined" @click="handleBack">Back</BngButton>
       </header>
 
@@ -518,6 +521,8 @@ onUnmounted(() => {
   font-size: 1.25rem;
   letter-spacing: 0.02em;
 }
+
+.ars-header small { color: var(--ars-subtle); }
 
 .ars-navigation {
   display: flex;
