@@ -115,3 +115,7 @@ On native Linux, AllRacingSim stores its results and settings under `settings/al
 ## Project status
 
 The current focus is the driver career and custom championship tools. Team principal, race engineer, race director, and steward are planned playable roles. The Creator presets are editable starting points for different disciplines, with selected sporting rules implemented today.
+
+## License
+
+AllRacingSim's original code and files are open source under the [Zero-Clause BSD license](LICENSE). Anyone can use, modify, redistribute, or sell them, with or without attribution. BeamNG.drive and separately installed community content follow their own licenses.
