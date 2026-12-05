@@ -386,7 +386,7 @@ async function runCreatorAction(action, value) {
     case "openMap": method = "openCreatorMap"; argument = JSON.stringify(value); break
     case "previewLayout": method = "previewCreatorLayout"; argument = value == null ? undefined : JSON.stringify(value); break
     case "endAuthoring": method = "endCreatorAuthoring"; break
-    case "capturePose": method = "captureCreatorPose"; break
+    case "capturePose": method = "captureCreatorPose"; argument = value; break
     case "saveTrack": method = "saveCreatorTrack"; argument = JSON.stringify(value); break
     case "exportTrack": method = "exportCreatorTrack"; argument = value; break
   }

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: release-${{ github.sha }}
+  group: release-${{ github.ref }}
 
 permissions:
   contents: write
@@ -25,7 +25,7 @@ jobs:
         id: package
         shell: bash
         run: |
-          python3 tools/package.py --build-number "$GITHUB_RUN_NUMBER"
+          python3 tools/package.py
           unzip -tq dist/AllRacingSim.zip
           version=$(unzip -p dist/AllRacingSim.zip allracingsim/version.json | jq -er '.version | strings')
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
@@ -36,22 +36,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ steps.package.outputs.version }}
         run: |
-          tag="v$RELEASE_VERSION"
+          tag="$RELEASE_VERSION"
           archive="dist/AllRacingSim.zip"
+
+          release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null || true)
+          if [[ -n "$release" ]] && [[ $(jq -r .isDraft <<< "$release") == false ]]; then
+            printf '%s is already published.\n' "$tag"
+            exit 0
+          fi
+
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            target=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          else
+            target=$(jq -r '.targetCommitish // empty' <<< "$release")
+          fi
+          if [[ -n "$target" && "$target" != "$GITHUB_SHA" ]]; then
+            printf 'Release tag %s belongs to %s. Choose a new VERSION.\n' "$tag" "$target" >&2
+            exit 1
+          fi
+
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
           latest=false
           if [[ "$GITHUB_SHA" == "$main_sha" ]]; then latest=true; fi
 
-          if release=$(gh release view "$tag" --json isDraft,assets 2>/dev/null); then
-            if [[ $(jq -r .isDraft <<< "$release") == true ]]; then
-              gh release upload "$tag" "$archive" --clobber
-              gh release edit "$tag" --draft=false --latest="$latest"
-            elif ! jq -e '.assets | any(.name == "AllRacingSim.zip")' <<< "$release" >/dev/null; then
-              gh release upload "$tag" "$archive"
-            fi
+          if [[ -n "$release" ]]; then
+            gh release upload "$tag" "$archive" --clobber
+            gh release edit "$tag" --draft=false --latest="$latest"
           else
             commit_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
             gh release create "$tag" "$archive" --target "$GITHUB_SHA" --latest="$latest" \
               --title "AllRacingSim $RELEASE_VERSION" \
-              --notes "Automated build of [${GITHUB_SHA:0:7}]($commit_url). Copy AllRacingSim.zip to your BeamNG mods folder."
+              --notes "Packaged from [${GITHUB_SHA:0:7}]($commit_url). Copy AllRacingSim.zip to your BeamNG mods folder."
           fi

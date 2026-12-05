@@ -1,6 +1,7 @@
 local M = {}
 
 local definitions = require("/lua/ge/extensions/allRacingSim/creatorRules")
+local tracks = require("/lua/ge/extensions/allRacingSim/creatorTracks")
 local rules = require("/lua/ge/extensions/allRacingSim/weekendRules")
 local simulation = require("/lua/ge/extensions/allRacingSim/seriesSimulation")
 local results = require("/lua/ge/extensions/allRacingSim/seriesResults")
@@ -149,6 +150,8 @@ function M.add(definition, options)
   if #save.series >= maxSeries then return fail("The shared calendar already has " .. maxSeries .. " series.") end
   local config, problem = definitions.normalize(definition)
   if not config then return fail(problem or "Choose a saved Creator event.") end
+  local ready, issue = definitions.prepareRounds(config, tracks.get)
+  if not ready then return fail(issue) end
   options = type(options) == "table" and options or {}
   local name = validName((options.name == nil or options.name == "") and config.name or options.name)
   if not name then return fail("Enter a name for this series.") end

@@ -4,10 +4,13 @@ local wheelLabels = {"FL", "FR", "RL", "RR"}
 local samplePeriod = 0.2
 local gripWriteThreshold = 0.002
 local serviceSpeedLimit = 0.75 -- m/s
+local warmupPulseSeconds = 0.45
+local warmupSlipLimit = 2.0 -- m/s
 
 local sessionToken
 local tires
 local sampleTime = 0
+local formationWarmup
 
 local function bounded(value, minimum, maximum)
   if type(value) ~= "number" or value ~= value then return minimum end
@@ -20,6 +23,87 @@ end
 
 local function isDamaged(wheel)
   return wheel.isBroken or wheel.isPunctured or wheel.isTireDeflated
+end
+
+function M.cancelFormationWarmup()
+  local pulse = formationWarmup
+  if not pulse then return end
+  formationWarmup = nil
+  if input.updateGFX == pulse.updateInput then input.updateGFX = pulse.originalUpdateInput end
+end
+
+local function hasSlickSetup()
+  local parts = v and v.data and v.data.activeParts
+  if not parts then return false end
+  local axles = {}
+  for _, part in pairs(parts) do
+    local name = type(part) == "string" and part:lower()
+    local axle = name and name:match("^tire_([fr])_")
+    if axle then
+      if axles[axle] or not (name:match("_race$") or name:match("_slick$"))
+        or name:find("rain", 1, true) or name:find("wet", 1, true) or name:find("road", 1, true)
+        or name:find("terrain", 1, true) then return false end
+      axles[axle] = true
+    end
+  end
+  return axles.f and axles.r
+end
+
+local function getWarmupThrottle(pulse)
+  if playerInfo.anyPlayerSeated or not ai.isDriving() then return nil end
+  local values = electrics.values
+  if values.throttleOverride or (values.brakeOverride or 0) > 0.01 then return nil end
+  local state = input.state
+  local throttle = state.throttle
+  if throttle.source ~= "ai" or throttle.filter ~= "FILTER_AI"
+    or not (throttle.val >= 0.04 and throttle.val < 0.70 and state.brake.val <= 0.01
+      and state.parkingbrake.val <= 0.01 and math.abs(state.steering.val) <= 0.06) then return nil end
+
+  local speed = obj:getVelocity():length()
+  if not (speed >= 7 and speed <= pulse.speedLimit - 2 and math.abs(obj:getYawAngularVelocity()) <= 0.12) then return nil end
+
+  local peakSlip = 0
+  local healthyWheels = 0
+  for _, wheel in pairs(wheels.wheels) do
+    local slip = math.abs(wheel.lastSlip or math.huge)
+    local lateralSlip = math.abs(wheel.lastSideSlip or math.huge)
+    if not wheel.hasTire or isDamaged(wheel) or not ((wheel.downForceRaw or 0) >= 250
+      and slip < warmupSlipLimit and lateralSlip <= 1) then return nil end
+    peakSlip = math.max(peakSlip, slip)
+    healthyWheels = healthyWheels + 1
+  end
+  if healthyWheels ~= 4 then return nil end
+
+  local boost = 0.24 * (1 - peakSlip / warmupSlipLimit)
+  return math.min(0.70, throttle.val + boost)
+end
+
+function M.beginFormationWarmup(speedLimitMps)
+  if formationWarmup or not tires or bounded(speedLimitMps, 0, 50) ~= speedLimitMps or speedLimitMps < 9
+    or not (input and input.updateGFX and input.state and input.state.throttle and input.state.steering
+      and input.state.brake and input.state.parkingbrake and ai and ai.isDriving and playerInfo
+      and obj.getYawAngularVelocity and wheels and wheels.wheels and electrics and electrics.values)
+    or not hasSlickSetup() then return end
+
+  local pulse = {remaining = warmupPulseSeconds, speedLimit = speedLimitMps, originalUpdateInput = input.updateGFX}
+  -- AI has submitted this frame's controls. Let the normal input and controller stages apply them.
+  pulse.updateInput = function(dt)
+    if formationWarmup ~= pulse then return pulse.originalUpdateInput(dt) end
+    if dt <= 0 then return pulse.originalUpdateInput(dt) end
+    pulse.remaining = pulse.remaining - dt
+    local boost = pulse.remaining > 0 and getWarmupThrottle(pulse)
+    if not boost then
+      M.cancelFormationWarmup()
+      return pulse.originalUpdateInput(dt)
+    end
+    local throttle = input.state.throttle
+    local nativeValue = throttle.val
+    throttle.val = boost
+    pulse.originalUpdateInput(dt)
+    if throttle.val == boost then throttle.val = nativeValue end
+  end
+  formationWarmup = pulse
+  input.updateGFX = pulse.updateInput
 end
 
 local function freshCondition(tire, temperatureC)
@@ -110,6 +194,7 @@ local function collectTires()
 end
 
 local function stopSession()
+  M.cancelFormationWarmup()
   if tires then
     for _, tire in ipairs(tires) do restoreGrip(tire) end
   end
@@ -199,6 +284,7 @@ function M.updateGFX(dt)
 end
 
 function M.onReset()
+  M.cancelFormationWarmup()
   if not tires then return end
   -- The physics reset can replace friction values. Keep tire age during practice.
   for _, tire in ipairs(tires) do tire.needsGripRefresh = true end

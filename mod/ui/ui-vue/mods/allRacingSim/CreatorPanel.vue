@@ -56,6 +56,7 @@
             <p v-if="!round.sessions?.length" class="ars-creator-note">Results become available as sessions finish.</p>
             <div v-for="session in round.sessions" :key="session.id" class="ars-creator-results-session">
               <strong>{{ session.label }}</strong>
+              <small v-if="session.start">{{ raceStartProcedure(session.start, session.formationLaps).label }}</small>
               <small v-if="formatWeather(session.weather)">{{ formatWeather(session.weather) }}</small>
               <dl>
                 <div v-for="row in session.classification" :key="row.id">
@@ -117,6 +118,14 @@
                 <BngDropdown v-model="round.raceTrackId" :items="withCurrentChoice(raceChoices, round.raceTrackId)"
                   show-search aria-label="Race layout" />
               </div>
+              <div v-if="hasRaces" class="ars-creator-field">
+                <span>Starting grid layout</span>
+                <BngDropdown v-model="round.gridLayoutId" :items="withCurrentChoice(startingGridChoices(round), round.gridLayoutId)"
+                  aria-label="Starting grid layout" />
+              </div>
+              <BngInput v-if="hasDistanceRaces" v-model="round.lapLengthKm" label="Lap length override (km)"
+                :placeholder="raceLayout(round)?.lapLengthKm ? String(raceLayout(round).lapLengthKm) : 'Enter track length'"
+                type="number" :min="0.05" :max="200" :show-external-button="false" />
               <div class="ars-creator-field">
                 <span>Weather</span>
                 <BngDropdown v-model="round.weatherMode" :items="weatherChoices" :disabled="busy || !canManage"
@@ -193,7 +202,7 @@
                 <span>Type</span>
                 <BngDropdown v-model="session.kind" :items="sessionKinds" aria-label="Session type" />
               </div>
-              <BngInput v-model="session.durationSeconds" :label="session.kind === 'race' && session.lapCount !== undefined ? 'Time limit (seconds)' : 'Duration (seconds)'"
+              <BngInput v-if="session.kind !== 'race'" v-model="session.durationSeconds" label="Duration (seconds)"
                 type="number" :min="1" :max="86400" required :show-external-button="false" />
               <div class="ars-creator-field">
                 <span>Starting driver</span>
@@ -202,15 +211,63 @@
               <template v-if="session.kind === 'race'">
                 <div class="ars-creator-field">
                   <span>Race distance</span>
-                  <BngDropdown :model-value="session.lapCount === undefined ? 'time' : 'laps'" :items="distanceChoices"
+                  <BngDropdown :model-value="session.distanceMode" :items="distanceChoices"
                     aria-label="Race distance" @update:model-value="changeDistance(session, $event)" />
                 </div>
-                <BngInput v-if="session.lapCount !== undefined" v-model="session.lapCount" label="Laps"
-                  type="number" :min="1" :max="200" required :show-external-button="false" />
+                <BngInput v-if="session.distanceMode === 'laps'" v-model="session.lapCount" label="Laps"
+                  type="number" :min="1" :max="500" required :show-external-button="false" />
+                <BngInput v-if="session.distanceMode === 'distance'" v-model="session.minDistanceKm" label="Minimum race distance (km)"
+                  type="number" :min="0.1" :max="2500" required :show-external-button="false" />
+                <BngSwitch v-if="session.distanceMode !== 'time'" :model-value="session.timeLimited !== false" label="Apply a time limit"
+                  @update:model-value="session.timeLimited = $event" />
+                <BngInput v-if="session.distanceMode === 'time' || session.timeLimited !== false"
+                  :model-value="durationMinutes(session)" :label="session.distanceMode === 'time' ? 'Race duration (minutes)' : 'Time limit (minutes)'"
+                  type="number" :min="0.01" :max="1440" required :show-external-button="false"
+                  @update:model-value="session.durationSeconds = $event == null || $event === '' ? undefined : Math.round(Number($event) * 60)" />
+                <p v-if="session.distanceMode === 'distance'" class="ars-creator-note ars-creator-wide">
+                  The lap count is the first whole number of laps that takes the race beyond this distance.
+                </p>
                 <div class="ars-creator-field">
                   <span>Start procedure</span>
-                  <BngDropdown v-model="session.start" :items="startChoices" aria-label="Start procedure" />
+                  <BngDropdown :model-value="raceStartProcedure(session.start).type" :items="startChoices"
+                    aria-label="Start procedure" :disabled="busy || !canManage"
+                    @update:model-value="changeStartProcedure(session, $event, raceStartProcedure(session.start).formationLap)" />
                 </div>
+                <BngSwitch :model-value="raceStartProcedure(session.start).formationLap" label="Formation lap"
+                  :disabled="busy || !canManage"
+                  @update:model-value="changeStartProcedure(session, raceStartProcedure(session.start).type, $event)" />
+                <p class="ars-creator-note ars-creator-wide">{{ raceStartProcedure(session.start).instructions }}</p>
+                <template v-if="raceStartProcedure(session.start).formationLap">
+                  <div class="ars-creator-field">
+                    <span>Formation laps</span>
+                    <BngDropdown :model-value="session.formationLaps ?? 1" :items="formationLapChoices"
+                      aria-label="Formation laps" :disabled="busy || !canManage"
+                      @update:model-value="session.formationLaps = $event" />
+                  </div>
+                  <div class="ars-creator-field">
+                    <span>Formation safety car</span>
+                    <BngDropdown :model-value="formationSafetyCarProcedure(session.formationSafetyCar).value"
+                      :items="formationSafetyCarChoices" aria-label="Formation safety car" :disabled="busy || !canManage"
+                      @update:model-value="session.formationSafetyCar = $event" />
+                  </div>
+                  <p class="ars-creator-note ars-creator-wide">{{ formationSafetyCarProcedure(session.formationSafetyCar).instructions }}
+                    <template v-if="session.formationSafetyCar === 'grid' && session.formationLaps > 1">
+                      In a lap-counted race, each formation lap after the first reduces the race by one lap.
+                    </template>
+                  </p>
+                  <template v-if="raceStartProcedure(session.start).type === 'rolling'">
+                    <div class="ars-creator-field">
+                      <span>Rolling release</span>
+                      <BngDropdown :model-value="rollingReleaseProcedure(session.rollingRelease).value" :items="rollingReleaseChoices"
+                        aria-label="Rolling release" :disabled="busy || !canManage"
+                        @update:model-value="session.rollingRelease = $event" />
+                    </div>
+                    <p class="ars-creator-note">{{ rollingReleaseProcedure(session.rollingRelease).instructions }}</p>
+                  </template>
+                  <BngSwitch :model-value="session.formationTireWarmup === true" label="AI tire warm-up"
+                    :disabled="busy || !canManage" @update:model-value="session.formationTireWarmup = $event" />
+                  <p class="ars-creator-note">On slicks, AI drivers use short bursts of acceleration within grip limits when they have room.</p>
+                </template>
                 <div class="ars-creator-field">
                   <span>Starting grid</span>
                   <BngDropdown v-model="session.grid" :items="gridChoices" aria-label="Starting grid" />
@@ -220,9 +277,9 @@
                 <BngSwitch v-if="session.mandatoryService" v-model="session.driverChange" label="Driver change at the stop" />
                 <template v-if="session.mandatoryService">
                   <BngInput v-model="session.pitWindowOpenSeconds" label="Pit window opens (seconds)"
-                    type="number" :min="0" :max="session.durationSeconds" required :show-external-button="false" />
+                    type="number" :min="0" :max="session.timeLimited === false ? 86400 : session.durationSeconds" required :show-external-button="false" />
                   <BngInput v-model="session.pitWindowCloseSeconds" label="Pit window closes (seconds)"
-                    type="number" :min="1" :max="session.durationSeconds" required :show-external-button="false" />
+                    type="number" :min="1" :max="session.timeLimited === false ? 86400 : session.durationSeconds" required :show-external-button="false" />
                 </template>
                 <BngInput v-model="session.pointsText" class="ars-creator-wide" label="Session points override"
                   placeholder="Use event points" :show-external-button="false" />
@@ -288,7 +345,8 @@ import CreatorRaceRules from "./CreatorRaceRules.vue"
 import CreatorTracks from "./CreatorTracks.vue"
 import CreatorVehiclePicker from "./CreatorVehiclePicker.vue"
 import { clearVehiclePickerDraft, creatorVehiclePickerContext, getVehiclePickerDraft, keepVehiclePickerDraft } from "./creatorVehicleSelection.js"
-import { formatWeather } from "./weekendDisplay.js"
+import { formatWeather, formationSafetyCarChoices, formationSafetyCarProcedure, raceStartProcedure,
+  rollingReleaseChoices, rollingReleaseProcedure } from "./weekendDisplay.js"
 
 const props = defineProps({
   creator: { type: Object, required: true },
@@ -310,8 +368,11 @@ const sessionKinds = [
   { value: "race", label: "Race" },
 ]
 const driverChoices = [{ value: 1, label: "Primary" }, { value: 2, label: "Relief" }]
-const distanceChoices = [{ value: "time", label: "Timed" }, { value: "laps", label: "Lap count" }]
-const startChoices = [{ value: "rolling", label: "Rolling start" }, { value: "standing", label: "Standing start" }]
+const distanceChoices = [
+  { value: "time", label: "Timed" }, { value: "laps", label: "Lap count" }, { value: "distance", label: "Minimum distance" },
+]
+const startChoices = [{ value: "standing", label: "Standing start" }, { value: "rolling", label: "Rolling start" }]
+const formationLapChoices = Array.from({ length: 5 }, (_, index) => ({ value: index + 1, label: String(index + 1) }))
 const gridChoices = [
   { value: "qualifying", label: "Qualifying order" },
   { value: "reverseQualifying", label: "Reverse qualifying order" },
@@ -358,13 +419,18 @@ const presetSource = computed(() => {
 const visibleRounds = computed(() => draft.value.kind === "event" ? draft.value.rounds.slice(0, 1) : draft.value.rounds)
 const hasTimedSessions = computed(() => draft.value?.sessions.some(session => session.kind !== "race"))
 const hasRaces = computed(() => draft.value?.sessions.some(session => session.kind === "race"))
+const hasDistanceRaces = computed(() => draft.value?.sessions.some(session => session.kind === "race" && session.distanceMode === "distance"))
 const requiresPits = computed(() => draft.value?.sessions.some(session => session.kind === "race" && session.mandatoryService))
+const requiresMappedStart = computed(() => draft.value?.sessions.some(session => session.kind === "race"
+  && (session.start === "standingFormation" || session.start === "rollingApproach")))
 const usesSafetyCar = computed(() => draft.value?.sessions.some(session => session.kind === "race"
   && (session.raceRules ?? draft.value.raceRules)?.flags?.safetyCar))
+const usesFormationSafetyCar = computed(() => draft.value?.sessions.some(session => session.kind === "race"
+  && raceStartProcedure(session.start).formationLap && formationSafetyCarProcedure(session.formationSafetyCar).value !== "standby"))
 const timedLayouts = computed(() => layouts.value.filter(track => track.playable !== false && track.missionType !== "aiRace"))
 const raceLayouts = computed(() => layouts.value.filter(track => track.playable !== false
   && (track.source === "stock" || track.missionType === "aiRace")))
-const layoutChoices = computed(() => layouts.value.map(layoutChoice))
+const layoutChoices = computed(() => layouts.value.filter(track => track.playable !== false).map(layoutChoice))
 const timedChoices = computed(() => [defaultLayoutChoice, ...timedLayouts.value.map(layoutChoice)])
 const raceChoices = computed(() => [defaultLayoutChoice, ...raceLayouts.value.map(layoutChoice)])
 const climateChoices = computed(() => [
@@ -435,6 +501,7 @@ function applyDefinition(definition, edits = {}) {
   for (const round of next.rounds) {
     round.timedTrackId ??= ""
     round.raceTrackId ??= ""
+    round.gridLayoutId ??= ""
     round.weatherMode ||= "auto"
     round.climateId ||= "auto"
   }
@@ -443,6 +510,7 @@ function applyDefinition(definition, edits = {}) {
     session.grid ??= "qualifying"
     session.mandatoryService ??= false
     session.driverChange ??= false
+    session.distanceMode = session.minDistanceKm != null ? "distance" : session.lapCount != null ? "laps" : "time"
     session.pointsText = textForPoints(session.points)
   }
   draft.value = next
@@ -461,10 +529,13 @@ function editSaved(event) {
 }
 
 function sessionDescription(session) {
-  return [
-    session.kind[0].toUpperCase() + session.kind.slice(1),
-    session.lapCount ? `${session.lapCount} laps` : `${session.durationSeconds} s`,
-  ].join(" · ")
+  const type = session.kind === "race" ? raceStartProcedure(session.start, session.formationLaps).label
+    : session.kind[0].toUpperCase() + session.kind.slice(1)
+  const length = session.kind !== "race" ? `${session.durationSeconds} s`
+    : session.distanceMode === "distance" ? `${session.minDistanceKm ?? "—"} km minimum`
+    : session.distanceMode === "laps" ? `${session.lapCount ?? "—"} laps`
+    : `${durationMinutes(session) ?? "—"} min`
+  return [type, length].join(" · ")
 }
 
 function requestContent(model) {
@@ -485,21 +556,48 @@ function layoutChoice(track) {
   return { value: track.id, label }
 }
 
+function raceLayout(round) {
+  return raceLayouts.value.find(track => track.id === (round.raceTrackId || round.trackId))
+}
+
+function startingGridChoices(round) {
+  const venue = raceLayout(round)
+  return [{ value: "", label: "Use race layout’s grid" }, ...layouts.value
+    .filter(track => track.level === venue?.level && (track.gridSlotCount ?? list(track.gridSlots).length) > 0)
+    .map(track => ({ value: track.id, label: `${track.name} · ${track.gridSlotCount ?? list(track.gridSlots).length} slots` }))]
+}
+
 function roundCompatibility(round) {
   const notes = []
   const timedId = round.timedTrackId || round.trackId
-  const raceId = round.raceTrackId || round.trackId
   if (hasTimedSessions.value && !timedLayouts.value.some(track => track.id === timedId)) {
     notes.push("Choose a time trial or captured route to drive practice and qualifying here.")
   }
   if (hasRaces.value) {
-    const track = raceLayouts.value.find(candidate => candidate.id === raceId)
+    const track = raceLayout(round)
     if (!track) notes.push("Choose an installed AI race layout to drive wheel-to-wheel races here.")
     else if (requiresPits.value && track.source !== "stock") {
       notes.push("Choose the Hirochi Short Course or turn off mandatory tire service to drive this race.")
     }
-    if (track && track.source !== "stock" && usesSafetyCar.value) {
+    if (track && track.source !== "stock" && !round.gridLayoutId && requiresMappedStart.value) {
+      notes.push("Choose a captured grid on this circuit for a standing start after formation or a short rolling approach.")
+    }
+    if (track && track.id !== "hirochi-short" && usesFormationSafetyCar.value) {
+      notes.push("Physical safety-car deployments use the Hirochi Short Course pit route. The pole sitter leads formation here.")
+    } else if (track && track.source !== "stock" && usesSafetyCar.value) {
       notes.push("Physical safety-car deployments use the Hirochi Short Course pit route.")
+    }
+    if (hasDistanceRaces.value) {
+      const length = Number(round.lapLengthKm || track?.lapLengthKm)
+      if (track?.kind === "stage") notes.push("Minimum-distance races use circuit layouts.")
+      else if (!Number.isFinite(length) || length < 0.05) notes.push("Enter the lap length to calculate the race distance for this round.")
+      else for (const session of draft.value.sessions) {
+        if (session.kind !== "race" || session.distanceMode !== "distance" || !(Number(session.minDistanceKm) >= 0.1)) continue
+        const lapMetres = Math.round(length * 1000)
+        const laps = Math.floor(Math.round(Number(session.minDistanceKm) * 1000) / lapMetres) + 1
+        notes.push(laps <= 500 ? `${session.label} · ${laps} laps · ${(lapMetres * laps / 1000).toFixed(2)} km`
+          : `${session.label} would need ${laps} laps, above the 500-lap limit.`)
+      }
     }
   }
   return notes
@@ -519,6 +617,7 @@ function addRound() {
   draft.value.rounds.push({
     name: `Round ${draft.value.rounds.length + 1}`,
     trackId: venue?.trackId ?? "hirochi-short", timedTrackId: venue?.timedTrackId ?? "", raceTrackId: venue?.raceTrackId ?? "",
+    gridLayoutId: venue?.gridLayoutId ?? "", lapLengthKm: venue?.lapLengthKm,
     weatherMode: "auto", climateId: venue?.climateId ?? "auto",
   })
 }
@@ -537,13 +636,27 @@ function addEntry() {
 function addSession() {
   draft.value.sessions.push({
     label: `Race ${draft.value.sessions.filter(session => session.kind === "race").length + 1}`,
-    kind: "race", driver: 1, durationSeconds: 900, start: "rolling", grid: "roster",
+    kind: "race", driver: 1, durationSeconds: 900, distanceMode: "time", start: "rolling", grid: "roster",
     mandatoryService: false, driverChange: false, pointsText: "",
   })
 }
 
 function changeDistance(session, type) {
+  if (session.distanceMode === type) return
+  session.distanceMode = type
   session.lapCount = type === "laps" ? 10 : undefined
+  session.minDistanceKm = type === "distance" ? 305 : undefined
+  session.durationSeconds ??= 3600
+  session.timeLimited = type !== "distance" && type !== "laps"
+}
+
+function durationMinutes(session) {
+  return Number(session.durationSeconds) > 0 ? Number((session.durationSeconds / 60).toFixed(3)) : undefined
+}
+
+function changeStartProcedure(session, type, formationLap) {
+  session.start = type === "standing" ? (formationLap ? "standingFormation" : "standing")
+    : (formationLap ? "rolling" : "rollingApproach")
 }
 
 function changeMandatoryService(session, enabled) {
@@ -587,6 +700,15 @@ function optionalWholeNumber(value, label, minimum, maximum) {
   return number
 }
 
+function optionalDecimalNumber(value, label, minimum, maximum) {
+  if (value == null || String(value).trim() === "") return undefined
+  const number = Number(value)
+  if (!Number.isFinite(number) || number < minimum || number > maximum) {
+    throw new Error(`${label} must be between ${minimum} and ${maximum}.`)
+  }
+  return number
+}
+
 function saveEvent(action) {
   if (props.busy || !props.canManage || !draft.value) return
   const { pointsText, ...event } = draft.value
@@ -598,10 +720,27 @@ function saveEvent(action) {
       weatherMode: round.weatherMode === "auto" ? undefined : round.weatherMode,
       temperatureC: optionalWholeNumber(round.temperatureC, `${round.name} air temperature`, -60, 60),
       windKph: optionalWholeNumber(round.windKph, `${round.name} wind speed`, 0, 120),
+      lapLengthKm: optionalDecimalNumber(round.lapLengthKm, `${round.name} lap length`, 0.05, 200),
+      resolvedLapLengthKm: undefined,
     }))
     event.roster = event.roster.map(entry => ({ ...entry, driver2: entry.driver2 || entry.driver1 }))
-    event.sessions = event.sessions.map(({ pointsText: sessionPoints, ...session }) => {
+    event.sessions = event.sessions.map(({ pointsText: sessionPoints, distanceMode, ...session }) => {
       if (session.kind === "race") {
+        const start = raceStartProcedure(session.start)
+        session.lapCount = distanceMode === "laps" ? optionalWholeNumber(session.lapCount, `${session.label} laps`, 1, 500) : undefined
+        session.minDistanceKm = distanceMode === "distance"
+          ? optionalDecimalNumber(session.minDistanceKm, `${session.label} minimum distance`, 0.1, 2500) : undefined
+        if (distanceMode === "laps" && session.lapCount == null) throw new Error(`Enter the lap count for ${session.label}.`)
+        if (distanceMode === "distance" && session.minDistanceKm == null) throw new Error(`Enter the minimum distance for ${session.label}.`)
+        session.timeLimited = distanceMode === "time" || session.timeLimited !== false
+        session.formationSafetyCar = start.formationLap ? formationSafetyCarProcedure(session.formationSafetyCar).value : undefined
+        session.formationLaps = start.formationLap ? optionalWholeNumber(session.formationLaps, `${session.label} formation laps`, 1, 5) ?? 1 : undefined
+        session.formationTireWarmup = start.formationLap ? session.formationTireWarmup === true : undefined
+        session.rollingRelease = start.formationLap && start.type === "rolling"
+          ? rollingReleaseProcedure(session.rollingRelease).value : undefined
+        if (session.timeLimited === false && !(session.durationSeconds >= 1 && session.durationSeconds <= 86400)) {
+          session.durationSeconds = 3600
+        }
         session.points = sessionPoints ? parsePoints(sessionPoints, session.label) : undefined
         if (!session.mandatoryService) {
           delete session.pitWindowOpenSeconds

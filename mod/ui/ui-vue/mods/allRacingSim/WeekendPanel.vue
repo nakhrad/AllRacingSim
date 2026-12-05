@@ -8,6 +8,15 @@
           {{ weekend.track || 'Hirochi Raceway' }}<template v-if="roundDate"> · {{ roundDate }}</template>
         </p>
         <p v-if="currentWeather">{{ weekend.active ? 'Weather' : 'Forecast' }} · {{ currentWeather }}</p>
+        <template v-if="currentStart && !weekend.active">
+          <p>{{ currentStart.instructions }}</p>
+          <p v-if="currentFormation">{{ currentFormation.instructions }}
+            <template v-if="currentFormation.value === 'grid' && current.formationLaps > 1 && current.lapCount">
+              Each formation lap after the first reduces the race by one lap.
+            </template>
+          </p>
+          <p v-if="currentRollingRelease">{{ currentRollingRelease.instructions }}</p>
+        </template>
       </div>
       <span v-if="formatLabel" class="ars-weekend-format">{{ formatLabel }}</span>
     </header>
@@ -73,8 +82,8 @@
         @click="session.result && !compact && (selectedSession = session.id)">
         <b>{{ session.label }}</b>
         <span>{{ sessionStatus(session) }}</span>
-        <small v-if="session.lapCount">{{ session.lapCount }} {{ session.lapCount === 1 ? 'lap' : 'laps' }}</small>
-        <small v-else-if="Number.isFinite(session.durationSeconds)">{{ formatClock(session.durationSeconds) }}</small>
+        <small v-if="raceLengthLabel(session)">{{ raceLengthLabel(session) }}</small>
+        <small v-if="session.kind === 'race'">{{ raceStartProcedure(session.start, session.formationLaps).label }}</small>
         <small v-if="session.weatherLabel && session.id !== current?.id">{{ session.weatherLabel }}</small>
       </component>
     </div>
@@ -152,7 +161,8 @@ import { BngButton } from "@/common/components/base"
 import PracticeReadout from "./PracticeReadout.vue"
 import WeekendTiming from "./WeekendTiming.vue"
 import { formatTime } from "./formatTime.js"
-import { formatClock, formatPitWindow, formatWeather } from "./weekendDisplay.js"
+import { formatClock, formatPitWindow, formatWeather, formationSafetyCarProcedure, raceLengthLabel,
+  raceStartProcedure, rollingReleaseProcedure } from "./weekendDisplay.js"
 
 const props = defineProps({
   weekend: { type: Object, required: true },
@@ -176,6 +186,14 @@ const completed = computed(() => Array.isArray(props.weekend.sessions) ? props.w
 const schedule = computed(() => Array.isArray(props.weekend.schedule) ? props.weekend.schedule : [])
 const current = computed(() => props.weekend.current)
 const currentWeather = computed(() => formatWeather(current.value?.weather))
+const currentStart = computed(() => current.value?.kind === "race" && raceStartProcedure(current.value.start, current.value.formationLaps))
+const currentFormation = computed(() => {
+  if (!currentStart.value?.formationLap) return null
+  const mode = props.weekend.pitFeatures === false ? "standby" : current.value.formationSafetyCar
+  return formationSafetyCarProcedure(mode)
+})
+const currentRollingRelease = computed(() => currentStart.value?.formationLap && currentStart.value.type === "rolling"
+  ? rollingReleaseProcedure(current.value.rollingRelease) : null)
 const title = computed(() => {
   const { creatorRound, seasonRound } = props.weekend
   if (creatorRound) return creatorRound.eventName

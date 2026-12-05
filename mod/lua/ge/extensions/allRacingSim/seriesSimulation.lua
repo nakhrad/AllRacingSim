@@ -1,6 +1,7 @@
 local M = {}
 
 local rules = require("/lua/ge/extensions/allRacingSim/weekendRules")
+local distance = require("/lua/ge/extensions/allRacingSim/raceDistance")
 local generatorModulus = 2147483647
 local finishWindowMs = 180000
 
@@ -58,7 +59,7 @@ end
 local function raceEntry(entry, position, spec, seriesKey, sessionKey)
   local random = stream(sessionKey .. "|" .. entry.id)
   local reference = pace(entry, spec, seriesKey)
-  local lengthMs = math.min(spec.durationSeconds * 1000, spec.lapCount and spec.lapCount * reference or math.huge)
+  local lengthMs = math.min(distance.timeLimitMs(spec), spec.lapCount and spec.lapCount * reference or math.huge)
   local wear = math.min(0.08, lengthMs / 45000000)
   local retirement = random() < 0.015 + wear and round(lengthMs * (0.18 + 0.7 * random())) or nil
   local serviceAt
@@ -98,7 +99,7 @@ local function simulateRace(weekend, spec, seriesKey, sessionKey)
   end
   if allRetiring then cars[1].retirement = nil end
 
-  local expiresAt = spec.durationSeconds * 1000
+  local expiresAt = distance.timeLimitMs(spec)
   local flagAt, leaderLaps
   while true do
     local first, nextAt
@@ -139,6 +140,9 @@ function M.advanceSession(weekend, seriesId)
   end
   local spec = rules.getCurrent(weekend)
   if not spec then return weekend end
+  if not distance.validTarget(spec) then
+    return nil, "The race distance needs a valid lap count."
+  end
   local seriesKey = tostring(seriesId or weekend.custom.name)
   local sessionKey = seriesKey .. "|" .. tostring(spec.seasonRound or 1) .. "|" .. spec.id
   local results, flagAt, leaderLaps

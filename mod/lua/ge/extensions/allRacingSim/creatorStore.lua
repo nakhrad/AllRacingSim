@@ -97,6 +97,8 @@ function M.create(definition)
       return fail("Choose installed or saved layouts for " .. round.name .. ".")
     end
   end
+  local ready, issue = definitions.prepareRounds(config, tracks.get)
+  if not ready then return fail(issue) end
   local nextSave = deepcopy(save)
   local id, index = definition.id, nil
   if id then
@@ -339,8 +341,8 @@ function M.update(dtReal)
   return changed
 end
 
-function M.capturePose()
-  local pose, err = tracks.capture()
+function M.capturePose(target)
+  local pose, err = tracks.capture(target)
   if not pose then return fail(err) end
   capturedPose = pose
   captureSequence = captureSequence + 1
@@ -382,7 +384,7 @@ local function hasGridSlots(mission, count)
   return true
 end
 
-function M.prepareMission(weekend, mission, grid, settings, session, hasPitRoute)
+function M.prepareMission(weekend, mission, grid, settings, session, hasPitRoute, gridLayout)
   local roster = weekend.custom.roster
   for _, car in ipairs(roster) do
     local model = core_vehicles and core_vehicles.getModel(car.model)
@@ -390,14 +392,20 @@ function M.prepareMission(weekend, mission, grid, settings, session, hasPitRoute
       return nil, "Install or activate the vehicle configuration for #" .. car.carNumber .. "."
     end
   end
-  if grid and hasPitRoute and session and session.safetyCar and session.raceRules.flags.safetyCar then
+  local formationCarRequired = session and session.formationSafetyCar and session.formationSafetyCar ~= "standby"
+  if grid and hasPitRoute and session and session.safetyCar and (session.raceRules.flags.safetyCar or formationCarRequired) then
     local car = session.safetyCar
     local model = core_vehicles and core_vehicles.getModel(car.model)
     if not FS:fileExists(car.config) or (core_vehicles and (not model or not model.model)) then
-      return nil, "Install or select another safety-car configuration, or disable the safety car for this race."
+      return nil, "Install or select a safety-car configuration used for this race."
     end
   end
-  if grid and mission.missionType == "aiRace" and not hasGridSlots(mission, #grid) then
+  local gridRoute
+  if grid and gridLayout then
+    local problem
+    gridRoute, problem = tracks.prepareGridRoute(mission, gridLayout, #grid)
+    if not gridRoute then return nil, problem end
+  elseif grid and mission.missionType == "aiRace" and not hasGridSlots(mission, #grid) then
     return nil, "This race layout needs numbered starting slots 1 through " .. #grid .. ". Choose another AI race route."
   end
   local vehicles = mission.setupModules and mission.setupModules.vehicles
@@ -419,7 +427,7 @@ function M.prepareMission(weekend, mission, grid, settings, session, hasPitRoute
     end
     local variables = {
       vehicleGroupActive = true, vehicleGroupFile = gridPath, vehicleGroupByClassActive = false,
-      shuffleGroup = false, smartStartPlace = true}
+      shuffleGroup = false, smartStartPlace = true, raceFile = gridRoute}
     local missionTypeData = mission.missionTypeData
     if missionTypeData then
       backup.missionTypeData, backup.groupByClass = missionTypeData, missionTypeData.vehicleGroupByClassActive

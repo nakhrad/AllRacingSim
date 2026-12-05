@@ -6,6 +6,7 @@
         <span v-if="live.phase && !flag" :data-phase="live.phase">{{ phaseLabel(live.phase) }}</span>
       </div>
       <strong v-if="Number.isFinite(live.remainingSeconds)">{{ formatClock(live.remainingSeconds) }}</strong>
+      <strong v-else-if="live.lapCount">{{ live.completedLaps }} / {{ live.lapCount }} laps</strong>
     </header>
 
     <div v-if="flag" class="ars-timing-flag" :data-flag="flag.code">
@@ -36,9 +37,13 @@
         <dt>Position</dt>
         <dd>P{{ live.position }}</dd>
       </div>
-      <div v-if="Number.isFinite(live.completedLaps)">
+      <div v-if="live.formationLaps > 1">
+        <dt>Formation lap</dt>
+        <dd>{{ live.formationLap }} / {{ live.formationLaps }}</dd>
+      </div>
+      <div v-else-if="Number.isFinite(live.completedLaps)">
         <dt>Laps complete</dt>
-        <dd>{{ live.completedLaps }}<template v-if="session?.lapCount"> / {{ session.lapCount }}</template></dd>
+        <dd>{{ live.completedLaps }}<template v-if="live.lapCount || session?.lapCount"> / {{ live.lapCount || session.lapCount }}</template></dd>
       </div>
       <div v-if="Number.isFinite(live.bestLapMs)">
         <dt>Best lap</dt>
@@ -210,7 +215,7 @@ function roundedSeconds(value) {
 .ars-timing-header h2 { margin: 0; font-size: 1.05em; }
 .ars-timing-header span, .ars-timing dt { color: var(--ars-subtle, #b1c0c3); font-size: 0.85em; }
 .ars-timing-header span[data-phase="green"] { color: var(--ars-accent, #9febcb); }
-.ars-timing-header span[data-phase="formation"] { color: #ffcf8b; }
+.ars-timing-header span:is([data-phase="formation"], [data-phase="rollingApproach"], [data-phase="regroup"], [data-phase="startCountdown"]) { color: #ffcf8b; }
 .ars-timing-header strong { font-size: 1.55em; }
 .ars-timing-flag {
   --ars-flag-color: #d4e1e5;

@@ -17,6 +17,7 @@ local creator = require("/lua/ge/extensions/allRacingSim/creatorStore")
 local series = require("/lua/ge/extensions/allRacingSim/seriesStore")
 local creatorTracks = require("/lua/ge/extensions/allRacingSim/creatorTracks")
 local raceWeather = require("/lua/ge/extensions/allRacingSim/raceWeatherLive")
+local raceDistance = require("/lua/ge/extensions/allRacingSim/raceDistance")
 local timedMission = "hirochi_raceway/timeTrial/allRacingSim-gtWeekendTimed"
 local raceMission = "hirochi_raceway/aiRace/allRacingSim-gtWeekendRace"
 local lapLimit = 240
@@ -26,6 +27,12 @@ local savePath = saveDir .. "weekend.json"
 local optionsPath = saveDir .. "driverOptions.json"
 local autoRecoveryDelay = 10
 local timedReturnLimit = 270
+local startBriefings = {
+  standing = "Start from your marked position when the lights go out.",
+  standingFormation = "Complete a formation lap in grid order, then stop at your grid position. Wait for the lights to go out before racing.",
+  rollingApproach = "Follow the grid to the start line. Hold position until green.",
+  rolling = "Complete a formation lap in grid order. Hold position until green at the line."
+}
 local standalone, live, stopping, missionPatch
 local autoRecovery = false
 local returningToPaddock = false
@@ -121,14 +128,24 @@ local function layoutFor(session)
   if not session or not session.trackId then return end
   local layout = creator.getLayout(session.trackId)
   if not layout then return nil, "Install the map and mission used by this round." end
-  if layout.source == "stock" then return layout end
+  if not raceDistance.validTarget(session) or (session.minDistanceKm and layout.kind == "stage") then
+    return layout, "Set a valid lap count or choose a circuit with a measured lap length."
+  end
+  local grid = session.gridLayoutId and creator.getLayout(session.gridLayoutId)
+  if session.gridLayoutId and (not grid or grid.level ~= layout.level or #(grid.gridSlots or {}) == 0) then
+    return layout, "Choose a saved starting grid on the same map as the race layout."
+  end
+  if layout.source == "stock" then return layout, nil, grid end
   if session.mandatoryService then return layout, "Mandatory pit stops require the supported Hirochi pit layout." end
   if session.kind == "race" and layout.missionType ~= "aiRace" then
     return layout, "This layout needs an installed AI race mission for this session."
   elseif session.kind ~= "race" and layout.missionType == "aiRace" then
     return layout, "This layout needs a time trial or captured route for this session."
   end
-  return layout
+  if (session.start == "standingFormation" or session.start == "rollingApproach") and (not grid or layout.kind ~= "circuit") then
+    return layout, "Choose a captured starting grid on this circuit or use Hirochi Short Course."
+  end
+  return layout, nil, grid
 end
 
 function M.getState()
@@ -160,7 +177,7 @@ function M.getState()
   if live then
     if live.race and live.session.kind == "race" then
       local report = raceAdapter.getState() or {}
-      report.durationSeconds = live.session.durationSeconds
+      report.durationSeconds = live.session.timeLimited ~= false and live.session.durationSeconds or nil
       report.pitWindowOpenSeconds = live.session.mandatoryService ~= false and live.session.pitWindowOpenSeconds or nil
       report.pitWindowCloseSeconds = live.session.mandatoryService ~= false and live.session.pitWindowCloseSeconds or nil
       state.live = report
@@ -340,7 +357,7 @@ function M.startSession()
     publish("Return to the main menu before launching the next session.")
     return false
   end
-  local layout, launchError = layoutFor(session)
+  local layout, launchError, gridLayout = layoutFor(session)
   if launchError then publish(launchError); return false end
   local generic = layout ~= nil and layout.source ~= "stock"
   local mission, missionError
@@ -357,7 +374,8 @@ function M.startSession()
   local grid, roster = nil, rules.getRoster(saved)
   local nativeLaps = generic and layout.kind == "stage" and session.kind ~= "race" and 1 or lapLimit
   if session.kind == "race" then
-    settings.lapCount = lapLimit
+    nativeLaps = math.max(lapLimit, (session.lapCount or 0) + 2)
+    settings.lapCount = nativeLaps
     settings.racerCount = #roster - 1
     settings.playerStartIndex = session.playerGridPosition or #roster
     if saved.custom then grid = rules.getGrid(saved) end
@@ -369,8 +387,7 @@ function M.startSession()
   end
   if saved.custom then
     if session.kind == "race" then
-      settings.startText = session.rollingStart and "Hold your grid position until green at the line."
-        or "Start from your marked position when the lights go out."
+      settings.startText = startBriefings[session.start]
       if session.mandatoryService then
         settings.startText = settings.startText .. (session.driverChange and
           " Change four tires and drivers during the pit window." or " Change four tires during the pit window.")
@@ -379,12 +396,12 @@ function M.startSession()
       settings.startScreenText = string.format("Leave your box at up to %d km/h. Wait for green at pit exit, then complete your out-lap.",
         session.raceRules.pit.speedKph)
     end
-    missionPatch, missionError = creator.prepareMission(saved, mission, grid, settings, session, not generic)
+    missionPatch, missionError = creator.prepareMission(saved, mission, grid, settings, session, not generic, gridLayout)
     if not missionPatch then publish(missionError); return false end
     session.roster = roster
   end
   live = {missionId = mission.id, session = session, phase = "loading", elapsed = 0, completedLaps = 0, loadingTime = 0,
-    generic = generic, nativeLaps = nativeLaps, stage = nativeLaps == 1}
+    generic = generic, nativeLaps = nativeLaps, stage = nativeLaps == 1, gridSlots = gridLayout and gridLayout.gridSlots}
   publish("Loading " .. session.label .. ".")
   if season.isSelected() then publishSeason() end
   if getCurrentLevelIdentifier() == mission.startTrigger.level then
@@ -432,7 +449,7 @@ local function result(status, reason)
   if live.session.kind == "race" and live.race then
     outcome = raceAdapter.result() or {}
     outcome.opponents = {}
-    local finishMs = outcome.chequeredMs or (live.session.durationSeconds * 1000)
+    local finishMs = outcome.chequeredMs or rules.estimateRaceFinishMs(live.session)
     for _, driver in ipairs(outcome.order or {}) do
       if driver.driverId and not driver.isPlayer then
         local pitWindowClosed = outcome.elapsedMs and outcome.elapsedMs >= live.session.pitWindowCloseSeconds * 1000
@@ -460,8 +477,9 @@ local function result(status, reason)
           -- Keep measured laps and project only the remaining distance from the driver's latest pace.
           local modelService = mandatory and not driver.service and not missedObservedService
           if modelService then row.elapsedMs = row.elapsedMs + opponentPitLossMs end
-          local laps = math.max(1, live.session.lapCount and live.session.lapCount - row.completedLaps
-            or math.ceil((finishMs - row.elapsedMs) / driver.lastLapMs))
+          local lapsToFlag = math.ceil((finishMs - row.elapsedMs) / driver.lastLapMs)
+          local lapsToDistance = live.session.lapCount and (live.session.lapCount - row.completedLaps) or math.huge
+          local laps = math.max(1, math.min(lapsToFlag, lapsToDistance))
           row.status = "finished"
           row.simulated = true
           row.serviceRequired = missedObservedService == true
@@ -626,7 +644,7 @@ function M.onMissionChanged(change, mission)
 end
 
 function M.onRaceStarted(race, vehicle)
-  if not live or live.missionId ~= race.saveFileSuffix or (not live.generic and race.lapCount ~= lapLimit)
+  if not live or live.missionId ~= race.saveFileSuffix or (not live.generic and race.lapCount ~= live.nativeLaps)
       or live.race == race or live.pending then return end
   if live.session.kind ~= "race" then
     -- BeamNG creates a second race object to preview checkpoints in the briefing.
@@ -659,7 +677,15 @@ function M.onRaceStarted(race, vehicle)
     end
     local attached = raceAdapter.start(race, vehicle, {
       durationSeconds = session.durationSeconds,
-      lapCount = session.lapCount,
+      lapCount = session.scheduledLapCount or session.lapCount,
+      timeLimited = session.timeLimited,
+      gridSlots = live.gridSlots,
+      startProcedure = session.start,
+      formationSafetyCar = session.formationSafetyCar,
+      formationLaps = session.formationLaps,
+      rollingRelease = session.rollingRelease,
+      formationTireWarmup = session.formationTireWarmup,
+      weatherKind = session.weather and session.weather.kind,
       rollingStart = session.rollingStart,
       mandatoryService = session.mandatoryService,
       driverChange = session.driverChange,

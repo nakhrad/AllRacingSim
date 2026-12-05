@@ -13,10 +13,17 @@
 
     <div v-if="customLayouts.length && !compact" class="ars-layouts-saved">
       <div v-for="layout in customLayouts" :key="layout.id">
-        <span><strong>{{ layout.name }}</strong><small>{{ levelTitle(layout.level) }}<template v-if="layout.timedOnly"> · Timed sessions</template></small></span>
+        <span>
+          <strong>{{ layout.name }}</strong>
+          <small>
+            {{ levelTitle(layout.level) }}<template v-if="layout.kind !== 'grid' && layout.timedOnly"> · Timed sessions</template>
+            <template v-if="layout.gridSlots?.length"> · {{ layout.gridSlots.length }} grid slots</template>
+          </small>
+        </span>
         <div class="ars-layouts-actions">
           <BngButton accent="outlined" :disabled="busy" @click="editLayout(layout)">Edit</BngButton>
-          <BngButton accent="outlined" :disabled="busy" @click="emit('action', 'exportTrack', layout.id)">Export race path</BngButton>
+          <BngButton v-if="layout.kind !== 'grid'" accent="outlined" :disabled="busy"
+            @click="emit('action', 'exportTrack', layout.id)">Export race path</BngButton>
         </div>
       </div>
     </div>
@@ -32,7 +39,7 @@
           <span>Route type</span>
           <BngDropdown v-model="draft.kind" :items="routeTypes" :disabled="busy" aria-label="Route type" />
         </div>
-        <BngInput label="Checkpoint radius (m)" v-model="draft.checkpointRadius" type="number" :min="3" :max="60"
+        <BngInput v-if="!gridOnly" label="Checkpoint radius (m)" v-model="draft.checkpointRadius" type="number" :min="3" :max="60"
           :show-external-button="false" :disabled="busy" />
       </div>
 
@@ -55,7 +62,7 @@
         </div>
       </div>
 
-      <fieldset>
+      <fieldset v-if="!gridOnly">
         <legend>Track checkpoints</legend>
         <p>{{ draft.kind === 'circuit' ? 'Capture the start/finish line first, then add checkpoints in driving order around the lap.' : 'Capture the stage start first, then add checkpoints in driving order through the finish.' }}</p>
         <div class="ars-layouts-actions">
@@ -68,6 +75,19 @@
       </fieldset>
 
       <fieldset>
+        <legend>Starting grid</legend>
+        <p>Park with the front of your car at the grid line, facing the start direction. Mark pole position first, then the remaining boxes in starting order. Capture one box per car.</p>
+        <div v-if="compact" class="ars-layouts-actions">
+          <BngButton v-if="draft.gridSlots.length < 32" accent="outlined" :disabled="!captureAllowed" @click="capture('gridSlots')">
+            Mark grid slot {{ draft.gridSlots.length + 1 }}
+          </BngButton>
+        </div>
+        <PointRows :items="draft.gridSlots" label="Grid slot" reorderable :disabled="busy || !canManage"
+          @move="moveGridSlot" @remove="draft.gridSlots.splice($event, 1)" />
+        <p v-if="!compact && draft.gridSlots.length" class="ars-layouts-note">Choose this saved layout under <strong>Starting grid layout</strong> for a race on the same map.</p>
+      </fieldset>
+
+      <fieldset v-if="!gridOnly">
         <legend>Pit lane and service boxes</legend>
         <p>Mark pit entry where the speed limit begins and pit exit where it ends. Add lane waypoints between the gates in driving order. For each outdoor box, stop off the travel lane and face the direction the car should park.</p>
         <div class="ars-layouts-fields">
@@ -101,10 +121,10 @@
       <p v-if="error" class="ars-layouts-error" role="alert">{{ error }}</p>
       <p v-else-if="compact && message" class="ars-layouts-note" role="status">{{ message }}</p>
       <div class="ars-layouts-actions">
-        <BngButton :disabled="busy || !canManage || loadingMap" @click="saveLayout">Save layout</BngButton>
+        <BngButton :disabled="busy || !canManage || loadingMap || (gridOnly && !draft.gridSlots.length)" @click="saveLayout">Save layout</BngButton>
         <BngButton v-if="compact && (tracks.authoring || tracks.previewActive)" accent="outlined" :disabled="busy || !canManage"
           @click="emit('action', 'endAuthoring')">Done</BngButton>
-        <small class="ars-layouts-note">Captured routes support timed sessions. Custom pit markings can be previewed on the map. Live pit service is available on Hirochi Short Course.</small>
+        <small v-if="!gridOnly" class="ars-layouts-note">Captured routes support timed sessions. Custom pit markings can be previewed on the map. Live pit service is available on Hirochi Short Course.</small>
       </div>
     </div>
   </section>
@@ -136,9 +156,11 @@ const captureTarget = ref(null)
 const savingLayout = ref(false)
 const previewDirty = ref(false)
 const gates = [{ id: "entry", label: "Pit entry" }, { id: "exit", label: "Pit exit" }]
-const routeTypes = [{ value: "circuit", label: "Circuit" }, { value: "stage", label: "Point-to-point" }]
+const routeTypes = [{ value: "circuit", label: "Circuit" }, { value: "stage", label: "Point-to-point" },
+  { value: "grid", label: "Starting grid only" }]
 const draftKey = "allRacingSim.creator.trackDraft"
 const draft = ref(restoreDraft() ?? emptyDraft())
+const gridOnly = computed(() => draft.value.kind === "grid")
 const mapOptions = computed(() => {
   const options = levels.value.map(({ id, title }) => ({ value: id, label: title }))
   if (draft.value.level && !options.some(option => option.value === draft.value.level)) {
@@ -148,20 +170,35 @@ const mapOptions = computed(() => {
 })
 const hasPoints = computed(() => {
   const layout = draft.value
-  return Boolean(layout.start || layout.entry || layout.exit || layout.checkpoints.length || layout.pitWaypoints.length || layout.boxes.length)
+  return Boolean(layout.start || layout.entry || layout.exit || layout.checkpoints.length || layout.pitWaypoints.length
+    || layout.boxes.length || layout.gridSlots.length)
 })
 const canLaunchMap = computed(() => props.canManage && !props.busy && !loadingMap.value
   && levels.value.some(level => level.id === draft.value.level))
 
 const PointRows = defineComponent({
-  props: { items: { type: Array, required: true } },
-  emits: ["remove"],
+  props: {
+    items: { type: Array, required: true },
+    label: { type: String, default: "Point" },
+    reorderable: Boolean,
+    disabled: Boolean,
+  },
+  emits: ["move", "remove"],
   setup(pointProps, { emit: emitRow }) {
     return () => pointProps.items.length ? h("ol", { class: "ars-layouts-points" }, pointProps.items.map((point, index) =>
       h("li", { key: index }, [
         h("span", describePose(point)),
-        h(BngButton, { accent: "outlined", "aria-label": `Remove point ${index + 1}`, onClick: () => emitRow("remove", index) },
-          { default: () => "Remove" }),
+        pointProps.reorderable && h("span", { class: "ars-layouts-point-actions" }, [
+          h(BngButton, { accent: "outlined", disabled: pointProps.disabled || index === 0,
+            "aria-label": `Move ${pointProps.label.toLowerCase()} ${index + 1} up`, onClick: () => emitRow("move", index, index - 1) },
+          { default: () => "Move up" }),
+          h(BngButton, { accent: "outlined", disabled: pointProps.disabled || index === pointProps.items.length - 1,
+            "aria-label": `Move ${pointProps.label.toLowerCase()} ${index + 1} down`, onClick: () => emitRow("move", index, index + 1) },
+          { default: () => "Move down" }),
+        ]),
+        h(BngButton, { accent: "outlined", disabled: pointProps.disabled,
+          "aria-label": `Remove ${pointProps.label.toLowerCase()} ${index + 1}`, onClick: () => emitRow("remove", index) },
+        { default: () => "Remove" }),
       ]))) : null
   },
 })
@@ -175,8 +212,8 @@ watch(draft, value => {
 }, { deep: true, flush: "sync" })
 
 watch(() => {
-  const { kind, checkpoints, boxes, pitWaypoints, start, entry, exit, gateHalfWidth, checkpointRadius } = draft.value
-  return [kind, checkpoints, boxes, pitWaypoints, start, entry, exit, gateHalfWidth, checkpointRadius]
+  const { kind, checkpoints, boxes, pitWaypoints, gridSlots, start, entry, exit, gateHalfWidth, checkpointRadius } = draft.value
+  return [kind, checkpoints, boxes, pitWaypoints, gridSlots, start, entry, exit, gateHalfWidth, checkpointRadius]
 }, () => {
   if (props.tracks.previewActive && onDraftMap.value) previewDirty.value = true
 }, { deep: true })
@@ -222,16 +259,21 @@ function describePose(pose) {
 function emptyDraft() {
   return {
     name: "", level: props.tracks.currentLevel || "", kind: "circuit", checkpointRadius: 12,
-    pitSpeedKph: 50, gateHalfWidth: 6.5, checkpoints: [], boxes: [], pitWaypoints: [],
+    pitSpeedKph: 50, gateHalfWidth: 6.5, checkpoints: [], boxes: [], pitWaypoints: [], gridSlots: [],
     start: null, entry: null, exit: null,
   }
+}
+
+function restorePoseLists(data) {
+  return { ...emptyDraft(), ...data, checkpoints: list(data.checkpoints), boxes: list(data.boxes),
+    pitWaypoints: list(data.pitWaypoints), gridSlots: list(data.gridSlots) }
 }
 
 function restoreDraft() {
   try {
     const data = JSON.parse(localStorage.getItem(draftKey))
     if (!data || typeof data !== "object") return null
-    return { ...emptyDraft(), ...data, checkpoints: list(data.checkpoints), boxes: list(data.boxes), pitWaypoints: list(data.pitWaypoints) }
+    return restorePoseLists(data)
   } catch {
     return null
   }
@@ -246,22 +288,27 @@ function resetDraft() {
 }
 
 function editLayout(layout) {
-  const value = JSON.parse(JSON.stringify(layout))
-  draft.value = {
-    ...emptyDraft(), ...value, checkpoints: list(value.checkpoints), boxes: list(value.boxes), pitWaypoints: list(value.pitWaypoints),
-  }
+  draft.value = restorePoseLists(JSON.parse(JSON.stringify(layout)))
+}
+
+function moveGridSlot(from, to) {
+  const slots = draft.value.gridSlots
+  slots.splice(to, 0, slots.splice(from, 1)[0])
 }
 
 function capture(target) {
   if (!captureAllowed.value) return
   captureTarget.value = target
-  emit("action", "capturePose")
+  if (target === "gridSlots") emit("action", "capturePose", target)
+  else emit("action", "capturePose")
 }
 
 function layoutPayload() {
-  const { id, name, level, kind, checkpointRadius, pitSpeedKph, gateHalfWidth, checkpoints, boxes, pitWaypoints, start, entry, exit } = draft.value
+  const { id, name, level, kind, checkpointRadius, pitSpeedKph, gateHalfWidth, checkpoints, boxes, pitWaypoints,
+    gridSlots, start, entry, exit } = draft.value
+  if (gridOnly.value) return { id, name: String(name ?? "").trim(), level, kind, gridSlots }
   return { id, name: String(name ?? "").trim(), level, kind, checkpointRadius, pitSpeedKph, gateHalfWidth, checkpoints, boxes, pitWaypoints,
-    start: start || undefined, entry: entry || undefined, exit: exit || undefined }
+    gridSlots, start: start || undefined, entry: entry || undefined, exit: exit || undefined }
 }
 
 function openMap() {
@@ -273,7 +320,7 @@ function showPreview(layout) {
 }
 
 function saveLayout() {
-  if (props.busy || !props.canManage || loadingMap.value) return
+  if (props.busy || !props.canManage || loadingMap.value || (gridOnly.value && !draft.value.gridSlots.length)) return
   savingLayout.value = true
   emit("action", "saveTrack", layoutPayload())
 }
@@ -300,6 +347,7 @@ function saveLayout() {
 .ars-layouts :deep(.ars-layouts-points) { display: grid; gap: 0.2rem; margin: 0.2rem 0; padding-left: 1.6rem; }
 .ars-layouts :deep(.ars-layouts-points li) { min-width: 0; overflow-wrap: anywhere; }
 .ars-layouts :deep(.ars-layouts-points li span) { margin-right: 0.5rem; }
+.ars-layouts :deep(.ars-layouts-point-actions) { display: inline-flex; gap: 0.25rem; }
 .ars-layouts-error { color: #ffb8ae; }
 
 @media (max-width: 620px) {

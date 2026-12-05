@@ -28,7 +28,7 @@
         <BngInput v-if="rules.flags.red" label="Minimum red-flag suspension (seconds)" :disabled="disabled"
           :model-value="rules.flags.redMinimumSeconds" type="number" :min="0" :max="180" :show-external-button="false"
           @update:model-value="update('flags', 'redMinimumSeconds', $event)" />
-        <BngInput label="Rolling-start formation speed (km/h)" :disabled="disabled" :model-value="rules.flags.formationSpeedKph"
+        <BngInput label="Formation and approach speed (km/h)" :disabled="disabled" :model-value="rules.flags.formationSpeedKph"
           type="number" :min="20" :max="160" :show-external-button="false"
           @update:model-value="update('flags', 'formationSpeedKph', $event)" />
         <BngInput label="Formation speeding or overtaking penalty (seconds)" :disabled="disabled"

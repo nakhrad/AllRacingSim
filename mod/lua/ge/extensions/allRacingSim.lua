@@ -274,7 +274,7 @@ function M.refreshCreatorTracks() return creatorAction(creator.refreshTracks) en
 function M.openCreatorMap(payload) return fromJson(creator.openMap, payload) end
 function M.previewCreatorLayout(payload) return fromJson(creator.previewLayout, payload) end
 function M.endCreatorAuthoring() return creatorAction(creator.endAuthoring) end
-function M.captureCreatorPose() return creatorAction(creator.capturePose) end
+function M.captureCreatorPose(target) return creatorAction(creator.capturePose, target) end
 function M.saveCreatorTrack(payload) return fromJson(creator.saveTrack, payload) end
 function M.exportCreatorTrack(id) return creatorAction(creator.exportTrack, id) end
 

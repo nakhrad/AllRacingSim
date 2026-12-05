@@ -43,6 +43,24 @@ After the chequered flag, return to your box, use **Auto-return to pits**, or ch
 
 In **Series**, use **Advance calendar** to simulate each AI round due on the next scheduled date. If your selection under **Drive in** has a round that day, choose **Open round** to drive it or **Simulate round** to finish it before advancing. Each championship keeps its own roster, round results, and driver and team standings. Under **Edit series name and division**, choose a **Parent series** to group a championship as a lower division.
 
+### Race starts
+
+Set **Start procedure** and **Formation lap** separately for each race in the Creator. A standing start with a formation lap brings the cars back to their grid slots. Drive into your marked box and stop to start the countdown once the field is ready. The AI drives into its own boxes. A rolling start with a formation lap goes green at the end of the lap. With the lap switched off, a standing start launches from the grid and a rolling start goes green on the first approach to the line. Race time and scored laps begin at green. Use Hirochi Short Course or a compatible AI circuit with a captured grid for the two additional start procedures.
+
+Choose one to five formation laps per race. **Stay in pits** lets the pole sitter lead. **Lead from pit lane** releases the field behind the car after it leaves its bay. **Custom reconnaissance lap** adds a solo lap while the grid waits. The mapped car uses Hirochi Short and returns through pit entry before the start. The pole sitter leads on circuits without a mapped route.
+
+**Lead from the front of the grid** stages the car ahead of pole for a wet-style start. The field follows at pit-lane speed until it passes the pole position. When the car switches its warning lights off, the pole sitter sets the pace. Choose a standing start to return everyone to the grid or **Single-file safety car release** to hold order until each driver crosses the line. Each safety-car formation lap beyond the first deducts one lap from a lap-counted race. The Formula preset defaults to a regular pole-led formation lap and a standing start. [FIA Sporting Regulations B5.6 and B5.10](https://www.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_b_sporting_-_iss_06_-_2026-04-28.pdf#page=40)
+
+**GT pace build-up** slows the leading car to 50 km/h before pit entry. On a suitable final straight, AI aims for two columns and the timing app shows your row and side. Once the leading car enters the pits, the pole sitter can gradually build speed up to 110 km/h before green. [GT World Challenge Europe Sporting Regulations 38.7](https://europeregs.sporting.gt-world-challenge.com/assets/2026GTWCSportingRegulations.pdf#page=63)
+
+**Endurance pace hold** keeps the pole sitter at the handover pace until green and holds the order until each car reaches the line. **Green at the line** uses the basic rolling release. [FIA WEC Sporting Regulations 11.2.1](https://api.fia.com/system/files/documents/2026_fia_world_endurance_championship_sporting_regulations_clean_v1.2wmsc.pdf#page=35)
+
+Enable **AI tire warm-up** to allow short acceleration bursts on supported slick tires in dry conditions at Hirochi Short. Drivers need a straight section and clear space. They hold off near the grid and line up early for their assigned slots on a standing start.
+
+### Race length
+
+Choose **Timed**, **Lap count**, or **Minimum distance** per race. Enter 60 minutes for a one-hour race, or a smaller number for a shorter race. For minimum distance, the Creator calculates the first whole lap count that exceeds the entered distance for each round. A 305 km target on Hirochi Short's measured 2.196 km route gives 139 laps. For community circuits that lack a length, enter the lap length in the round. Lap and distance races can also have a time limit. When enabled, the chequered flag comes at the first applicable leader crossing. [2026 FIA sporting regulations, race distance](https://www.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_b_sporting_-_iss_06_-_2026-04-28.pdf#page=23)
+
 ### Weather
 
 Dated rounds use the season and the venue’s climate to roll weather for each session. Undated Creator events use the venue’s year-round averages. The forecast stays consistent when you reopen the round, and completed sessions retain their weather in the results.
@@ -55,6 +73,8 @@ Hirochi Short Course supports the full mapped pit lane, safety-car route, and re
 
 To record your own layout, open **Creator → Track layouts**, select a map, and choose **Go to map**. In Freeroam, open **Pause → Mods → AllRacingSim** at each location you want to capture. Record the start and checkpoints in driving order. You can also mark pit entry, exit, lane guide points, and service boxes. Recorded layouts can run timed sessions and export a BeamNG Race/Path file. Their pit markers describe where service would take place. Live pit routing and safety-car operation still require track-specific integration.
 
+To move the starting grid on an existing race route, choose **Starting grid only** in **Track layouts**. Park facing the race direction and capture each slot in grid order, with pole position first. Save the layout and choose it under **Starting grid layout** for a round on the same map. Record enough slots for the full field. The selected AI race supplies the checkpoints and racing route.
+
 ## Build from source
 
 Run the packager from the project root with **Python 3.9 or later**.
@@ -65,7 +85,7 @@ python3 tools/package.py
 
 The packager uses the Python standard library and writes `dist/AllRacingSim.zip`. Copy the ZIP into your BeamNG user folder to test it.
 
-The project version lives in [VERSION](VERSION). Update it when changing the major, minor, or patch version. GitHub Actions attaches the ZIP to a release on each push to `main` and adds its run number to the version, for example `v0.1.0+build.2`. The ZIP keeps the name `AllRacingSim.zip`, and the AllRacingSim menu shows the installed version. [GitHub releases](https://github.com/nakhrad/AllRacingSim/releases)
+The project version lives in [VERSION](VERSION) and uses tags such as `v0.2.0`. Push to `main` with a new version to publish `AllRacingSim.zip` through GitHub Actions. The AllRacingSim menu shows the same version as the release tag. Pushes that reuse a published version leave its release and ZIP intact. [GitHub releases](https://github.com/nakhrad/AllRacingSim/releases)
 
 | Path | Contents |
 | --- | --- |

@@ -2,16 +2,21 @@ local M = {}
 
 local practice = require("/lua/ge/extensions/allRacingSim/practice")
 local pitLayout = require("/lua/ge/extensions/allRacingSim/pitLayout")
+local raceDistance = require("/lua/ge/extensions/allRacingSim/raceDistance")
 local raceControl = require("/lua/ge/extensions/allRacingSim/raceControl")
 local raceAiPit = require("/lua/ge/extensions/allRacingSim/raceAiPit")
+local rollingFormation = require("/lua/ge/extensions/allRacingSim/rollingFormation")
 local safetyCar = require("/lua/ge/extensions/allRacingSim/safetyCar")
 local trackLimits = require("/lua/ge/extensions/allRacingSim/trackLimits")
+local teamPits = require("/lua/ge/extensions/allRacingSim/teamPits")
 
 local finishWindowSeconds = 180
 local returnWindowSeconds = 180
 local cooldownLimitKph = 80
 local parkingSpeed = 0.5
 local parkingSeconds = 1
+local gridWaitSeconds = 45
+local startCountdownSeconds = 3
 local teamPaints = {kestrel = "Rosso", alder = "Blu Belize", mason = "Giallo Metallizzato"}
 local entry, exit = pitLayout.entry, pitLayout.exit
 local gateHalfWidth = pitLayout.gateHalfWidth
@@ -155,6 +160,29 @@ local function hasPendingService(s, pit)
     and pit.entrySeconds < s.pitCloseSeconds or false
 end
 
+local function cancelFormationWarmup(s)
+  local vehicle = s.formationWarmupId and getObjectByID(s.formationWarmupId)
+  if vehicle then vehicle:queueLuaCommand("if allRacingSimTires then allRacingSimTires.cancelFormationWarmup() end") end
+  s.formationWarmupId = nil
+end
+
+local function goGreen(s, timestamp)
+  s.startAt = timestamp
+  cancelFormationWarmup(s)
+  if s.formationSafetyActive then
+    safetyCar.endFormation()
+    s.formationSafetyActive = false
+  end
+  releaseAi(s)
+  s.aiLimits = {}
+  message("Green flag | The race is underway.")
+end
+
+local function isPoleAvailable(s)
+  local poleId = s.initialOrder[1].id
+  return s.race.states[poleId].active and not s.retired[poleId] and getObjectByID(poleId) ~= nil
+end
+
 local function finishLap(s, race, id, endTime)
   if s.finishers[id] or s.retired[id] then return end
   local driver = race.states[id]
@@ -164,13 +192,20 @@ local function finishLap(s, race, id, endTime)
   local scored = not formationLap and s.startAt and s.control.mode ~= "red"
     and (not s.checkeredAt or endTime <= s.checkeredAt + finishWindowSeconds)
   local pole = s.initialOrder[1]
-  if not s.startAt and (id == pole.id or not race.states[pole.id].active or endTime - s.formationStartedAt >= 180) then
-    s.startAt = endTime
-    message("Green flag | The race is underway.")
+  if not s.startAt and not s.formationGridHeld then
+    s.formationCompleted[id] = (s.formationCompleted[id] or 0) + 1
+    if id == pole.id and s.rollingGrid then rollingFormation.reset(s.rollingGrid) end
+  end
+  if not s.startAt and s.startProcedure == "rolling" and s.formationGridHeld ~= true
+      and (not s.formationSafetyActive or s.formationSafetyClear)
+      and (s.formationCompleted[id] or 0) >= s.formationLaps
+      and (id == pole.id or not isPoleAvailable(s)) then
+    s.formationCrossed = {[id] = true}
+    goGreen(s, endTime)
   end
   if scored and isLeader(s, id) then raceControl.onLeaderLine(s.control) end
   local reachedDistance = s.lapCount and #s.laps[id] + 1 >= s.lapCount
-  if scored and not s.checkeredAt and (reachedDistance or raceTime >= s.durationSeconds) and isLeader(s, id) then
+  if scored and not s.checkeredAt and (reachedDistance or s.timeLimited and raceTime >= s.durationSeconds) and isLeader(s, id) then
     s.checkeredAt = endTime
     s.checkeredSeconds = raceTime
     for _, otherId in ipairs(race.vehIds) do
@@ -178,7 +213,6 @@ local function finishLap(s, race, id, endTime)
         s.returnTeams[otherId] = true
       end
     end
-    raceControl.stop()
     message("Chequered flag | Complete this lap.")
   end
 
@@ -212,8 +246,17 @@ local function finishLap(s, race, id, endTime)
         raceAiPit.beginReturn(s.aiPit, id)
       end
     end
-  elseif not formationLap and not scored then
+  elseif s.startAt and not formationLap and not scored then
     s.redCrossed[id] = true
+  end
+end
+
+local function holdFormationGrid(s, held)
+  if (s.formationGridHeld == true) == held then return end
+  s.formationGridHeld = held
+  for _, slot in ipairs(s.initialOrder) do
+    local vehicle = getObjectByID(slot.id)
+    if vehicle then vehicle:queueLuaCommand(held and "controller.setFreeze(1)" or "controller.setFreeze(0)") end
   end
 end
 
@@ -249,6 +292,31 @@ local function assignOpponents(s, options)
   end
 end
 
+local function findGridPoses(path)
+  local poses = {}
+  for _, pose in ipairs(path.startPositions and path.startPositions.sorted or {}) do
+    local name = type(pose.name) == "string" and pose.name:lower()
+    local number = name and tonumber(name:match("start%s+(%d+)%s*$"))
+    if number then poses[number] = pose end
+  end
+  return poses
+end
+
+local function orderByGridPoses(cars, poses)
+  local ordered = {}
+  for index = 1, #cars do
+    local pose = poses[index]
+    local nearest, best = 1, math.huge
+    for candidate, slot in ipairs(cars) do
+      local expected = pose:calculateVehiclePosRot(slot.id, false)
+      local distance = slot.position:squaredDistance(expected or pose.pos)
+      if distance < best then nearest, best = candidate, distance end
+    end
+    ordered[index] = table.remove(cars, nearest)
+  end
+  return ordered
+end
+
 function M.start(race, player, options)
   if session and session.race == race then return true end
   M.stop()
@@ -260,12 +328,22 @@ function M.start(race, player, options)
     if not race.states[id] or not getObjectByID(id) then return false end
   end
   local openRoute = options.generic and race.path.config.closed == false
-  local rolling = not openRoute and options.rollingStart ~= false
+  local procedure = options.startProcedure or (options.rollingStart ~= false and "rolling" or "standing")
+  if openRoute then procedure = "standing" end
+  local preStart = procedure ~= "standing"
+  local gridPoses
+  if procedure == "standingFormation" or options.gridSlots then
+    gridPoses = findGridPoses(race.path)
+    for index = 1, #race.vehIds do if not gridPoses[index] then return false end end
+  end
   local startDirection = startLine.normal or player:getDirectionVector()
   local sports = options.raceRules or {}
   local pitRules = sports.pit or {}
   local flags = sports.flags
   local selectedSafety = options.safetyCar
+  local formationMode = options.formationSafetyCar
+  local fullFormation = procedure == "standingFormation" or procedure == "rolling"
+  local useFormationCar = fullFormation and (formationMode == "lead" or formationMode == "scout" or formationMode == "grid")
   local safetySettings = (flags or selectedSafety) and {model = selectedSafety and selectedSafety.model,
     config = selectedSafety and selectedSafety.config, speedKph = flags and flags.safetyCarKph, pitSpeedKph = pitRules.speedKph}
   local s = {
@@ -276,12 +354,18 @@ function M.start(race, player, options)
     originalUpdateVehicle = race.updateVehicle,
     wasRolling = race.path.config.rollingStart,
     durationSeconds = options.durationSeconds or 3600,
+    timeLimited = options.timeLimited ~= false,
     lapCount = openRoute and 1 or options.lapCount,
     generic = options.generic == true,
+    startProcedure = procedure,
+    formationLaps = fullFormation and options.formationLaps or 1,
+    rollingRelease = procedure == "rolling" and options.rollingRelease or "line",
     mandatoryService = options.generic ~= true and options.mandatoryService ~= false,
     driverChange = options.driverChange ~= false,
     formationSpeedKph = flags and flags.formationSpeedKph or 80,
     formationPenaltySeconds = flags and flags.formationPenaltySeconds or 5,
+    formationPassEnforced = not flags or flags.enforcePass ~= false,
+    formationSpeedEnforced = not flags or flags.enforceSpeed ~= false,
     pitRules = pitRules,
     pitSpeedKph = pitRules.speedKph or 50,
     trackRules = sports.trackLimits or {},
@@ -299,7 +383,10 @@ function M.start(race, player, options)
     laps = {},
     bestLap = {},
     formationCrossed = {},
+    formationCompleted = {},
     formationPenalties = {},
+    gridReturning = {},
+    gridParked = {},
     redCrossed = {},
     aiLimits = {},
     aiPitPenalties = {},
@@ -316,22 +403,28 @@ function M.start(race, player, options)
     if id == s.playerId then message(string.format("%s | %d-second time penalty.", label, penalty / 1000)) end
   end, flags, not s.generic, safetySettings)
 
-  race.path.config.rollingStart = rolling
-  if not rolling then s.startAt = race.time end
+  race.path.config.rollingStart = preStart
+  if not preStart then s.startAt = race.time end
   for _, id in ipairs(race.vehIds) do
     s.laps[id], s.penalties[id] = {}, {}
     s.trackInvalid[id] = {}
     local vehicle = getObjectByID(id)
     if vehicle then
-      table.insert(s.initialOrder, {id = id, distance = (vehicle:getPosition() - startLine.pos):dot(startDirection)})
-      if rolling and id ~= playerId then
+      local position = vehicle:getPosition()
+      local forward = vehicle:getDirectionVector()
+      local heading = gridPoses and vec3(forward.x, forward.y, 0):normalized() or nil
+      table.insert(s.initialOrder, {id = id, distance = (position - startLine.pos):dot(startDirection),
+        position = gridPoses and vec3(position) or nil, heading = heading,
+        left = heading and vec3(-heading.y, heading.x, 0) or nil})
+      if preStart and id ~= playerId then
         setAiLimit(vehicle, s.formationSpeedKph / 3.6)
       end
     end
     local driver = race.states[id]
-    if rolling then
+    if preStart then
       driver.waitingForRollingStart = true
       driver.currentSegments = {}
+      race:findNextPathnodes(id)
     else
       s.formationCrossed[id] = true
       if driver.waitingForRollingStart then
@@ -342,25 +435,79 @@ function M.start(race, player, options)
     end
   end
 
-  table.sort(s.initialOrder, function(a, b)
-    if a.distance == b.distance then return a.id < b.id end
-    return a.distance > b.distance
-  end)
+  if options.gridSlots then
+    s.initialOrder = orderByGridPoses(s.initialOrder, gridPoses)
+  else
+    table.sort(s.initialOrder, function(a, b)
+      if a.distance == b.distance then return a.id < b.id end
+      return a.distance > b.distance
+    end)
+  end
+  for index, slot in ipairs(s.initialOrder) do
+    if slot.id == playerId then s.playerGridIndex = index break end
+  end
+  if procedure == "standingFormation" then
+    for index, slot in ipairs(s.initialOrder) do
+      slot.number = index
+      if slot.id == playerId then s.playerGridSlot = slot end
+    end
+  end
   assignOpponents(s, options)
+  if s.rollingRelease == "gt" then s.rollingGrid = rollingFormation.new(race, startLine, s.initialOrder, playerId) end
   if s.trackRules.enabled ~= false then s.trackLimits = trackLimits.new(race) end
   if not s.generic then
     s.aiPit = raceAiPit.new(race, playerId, s.pitOpenSeconds, s.pitCloseSeconds, s.opponents,
       s.mandatoryService, s.driverChange, s.pitSpeedKph)
-    if s.aiPit and (not flags or flags.safetyCar ~= false) then safetyCar.start(race, s.aiPit.route, safetySettings) end
+    s.formationTireWarmup = s.aiPit ~= nil and fullFormation and options.formationTireWarmup == true
+      and options.weatherKind ~= "rain" and options.weatherKind ~= "snow"
+    if s.aiPit and (useFormationCar or not flags or flags.safetyCar ~= false) then
+      local initialSafetySettings = safetySettings
+      if useFormationCar and formationMode == "grid" then
+        initialSafetySettings = deepcopy(safetySettings or {})
+        initialSafetySettings.formationGridLeader = getObjectByID(s.initialOrder[1].id)
+      end
+      safetyCar.start(race, s.aiPit.route, initialSafetySettings)
+    end
     practice.start(race, player)
   end
   race.completeLap = function(activeRace, id, endTime) finishLap(s, activeRace, id, endTime) end
   race.updateVehicle = function(activeRace, id, dt)
-    if not s.finishers[id] and not s.retired[id] then s.originalUpdateVehicle(activeRace, id, dt) end
+    if s.finishers[id] or s.retired[id] or (not s.startAt and s.gridParked[id]) then return end
+    local driver = activeRace.states[id]
+    local waiting = driver.waitingForRollingStart
+    s.originalUpdateVehicle(activeRace, id, dt)
+    if procedure == "rollingApproach" and waiting and not driver.waitingForRollingStart then
+      s.formationCrossed[id] = true
+      if not s.startAt and (id == s.initialOrder[1].id or not isPoleAvailable(s)) then
+        goGreen(s, driver.startTime)
+      end
+    end
   end
 
-  message(rolling and string.format("Formation lap | Maintain grid order and stay below %d km/h until green at the line.", s.formationSpeedKph)
-    or "Green flag | The race is underway.")
+  if useFormationCar and s.aiPit and safetyCar.beginFormation(formationMode, startLine,
+      getObjectByID(s.initialOrder[1].id), s.formationSpeedKph,
+      {laps = s.formationLaps, callInKph = s.rollingRelease == "gt" and 50 or nil,
+        holdUntilPitEntry = s.rollingRelease == "gt" or s.rollingRelease == "endurance"}) then
+    s.formationSafetyActive, s.formationSafetyMode = true, formationMode
+    s.formationSafetyPhase = formationMode == "grid" and "grid" or "departing"
+    if formationMode == "grid" then
+      local pole = getObjectByID(s.initialOrder[1].id)
+      s.wetLaunch = {line = pole:getPosition(), direction = pole:getDirectionVector(), cleared = {}}
+    end
+    holdFormationGrid(s, true)
+    message(formationMode == "grid" and "Safety car on the grid | Wait for the formation signal."
+      or "Formation car leaving the pits | Hold your grid position.")
+  elseif useFormationCar then
+    s.formationSafetyPhase = "failed"
+    message("Safety car route unavailable | Follow the pole sitter on the formation lap.")
+  elseif procedure == "standingFormation" then
+    message(string.format("Formation lap | Stay below %d km/h. Stop in your grid box at the end of the lap.", s.formationSpeedKph))
+  elseif preStart then
+    local phase = procedure == "rollingApproach" and "Rolling approach" or "Formation lap"
+    message(string.format("%s | Maintain grid order and stay below %d km/h until green at the line.", phase, s.formationSpeedKph))
+  else
+    message("Green flag | The race is underway.")
+  end
   return true
 end
 
@@ -375,30 +522,161 @@ local function capAi(s, id, speed)
   end
 end
 
-local function observeRollingStart(s)
+local function updateFormationSafety(s, dt)
+  if not s.formationSafetyActive then return end
+  local status = safetyCar.updateFormation(dt)
+  local previous = s.formationSafetyPhase
+  s.formationSafetyPhase, s.formationSafetyClear, s.formationSafetyVehicle = status.phase, status.clear, status.vehicle
+  s.formationApproachKph = status.speedLimitKph
+  if s.formationGridHeld and (status.ready or status.failed) then
+    s.formationStartedAt = s.race.time
+    holdFormationGrid(s, false)
+  end
+  if previous == status.phase then return end
+  s.formationPhaseChangedAt = s.race.time
+  if status.clear and not status.failed and s.formationSafetyMode == "grid" then
+    s.lapCount = raceDistance.afterSafetyCarFormation(s.lapCount, s.formationLaps)
+  end
+  local waitForPitEntry = s.rollingRelease == "gt" or s.rollingRelease == "endurance"
+  if (status.phase == "pitting" and not waitForPitEntry) or (status.phase == "clear" and waitForPitEntry) then
+    local pole = getObjectByID(s.initialOrder[1].id)
+    s.rollingHandoffAt = s.race.time
+    s.rollingHandoffKph = pole and math.max(18, math.min(s.formationSpeedKph, pole:getVelocity():length() * 3.6))
+      or s.formationSpeedKph
+  end
+  if status.failed then
+    message("Formation safety car unavailable | Continue in grid order.")
+  elseif status.phase == "scouting" then
+    message("Safety car reconnaissance lap | Hold your grid position.")
+  elseif status.phase == "leading" then
+    message("Formation lap | Follow the safety car in grid order.")
+  elseif status.phase == "approaching" then
+    message("Leading car slowing for pit entry | Form up and slow to 50 km/h.")
+  elseif status.phase == "pitting" then
+    local nextStep = s.startProcedure == "standingFormation" and "Return to your grid box."
+      or waitForPitEntry and "Maintain formation until the leading car leaves the track."
+      or "The pole sitter controls the pace until the line."
+    message("Formation car in this lap | " .. nextStep)
+  elseif status.phase == "clear" and waitForPitEntry then
+    message("Leading car has entered the pits | The pole sitter controls the pace until the line.")
+  end
+end
+
+local function formationSpeedLimit(s, index)
+  local launch = s.wetLaunch
+  if launch then
+    local id = s.initialOrder[index].id
+    if not launch.cleared[id] then
+      local car = getObjectByID(id)
+      launch.cleared[id] = car and (car:getPosition() - launch.line):dot(launch.direction) >= 0.5
+      if not launch.cleared[id] then return math.min(s.pitSpeedKph, s.formationSpeedKph) end
+    end
+  end
+  if s.formationApproachKph then return math.min(s.formationApproachKph, s.formationSpeedKph) end
+  if s.rollingHandoffAt and s.rollingRelease == "gt" then
+    return math.min(110, 50 + 12 * math.max(0, s.race.time - s.rollingHandoffAt))
+  elseif s.rollingHandoffAt and s.rollingRelease == "endurance" and index == 1 then
+    return s.rollingHandoffKph
+  end
+  return s.formationSpeedKph
+end
+
+local function inFinalFormationSector(s, id)
+  if (s.formationCompleted[id] or 0) < s.formationLaps - 1 then return false end
+  local driver = s.race.states[id]
+  if driver.waitingForRollingStart then return false end
+  for _, segment in ipairs(driver.currentSegments) do
+    local route = s.race.path.config.graph[segment]
+    if route and route.lastInLap then return true end
+  end
+  return false
+end
+
+local function warmupStraight(path, index, position, heading)
+  index = index or 1
+  local distance = 0
+  for i = index, math.min(index + 7, #path - 1) do
+    local point, nextPoint = path[i].pos, path[i + 1].pos
+    local segment = nextPoint - point
+    local length = segment:length()
+    if length > 0.1 then
+      local direction = segment / length
+      if direction:dot(heading) < 0.985 then return false end
+      local metresLeft = i == index and math.max(0, length - math.max(0, (position - point):dot(direction))) or length
+      distance = distance + metresLeft
+      if distance >= 26 then return true end
+    end
+  end
+  return false
+end
+
+local function tryFormationWarmup(s, slot, car, speed, limit)
+  if not s.formationTireWarmup or not raceAiPit.getCar(s.aiPit, slot.id) or slot.id == s.playerId
+      or s.gridReturning[slot.id] or s.rollingHandoffAt or s.formationApproachKph then return end
+  local now = s.race.time
+  if now < (s.nextFormationWarmupAt or s.formationStartedAt + 3) or now < (slot.nextWarmupAt or 0)
+      or speed < 26 or limit - speed < 10 then return end
+
+  local position = car:getPosition()
+  if now - s.formationStartedAt > 15 and position:squaredDistance(s.startLine.pos) < 175 ^ 2 then return end
+  local heading = car:getDirectionVector()
+  if not warmupStraight(s.race.aiDetailedPath or {}, s.race.states[slot.id].aiPathIdx, position, heading) then return end
+
+  local function obstructs(vehicle)
+    if not vehicle then return false end
+    local offset = vehicle:getPosition() - position
+    local along = offset:dot(heading)
+    return offset:squaredLength() < 9 ^ 2
+      or (along > 0 and along < 13 + speed / 3.6 * 0.4 and (offset - heading * along):squaredLength() < 5 ^ 2)
+  end
+  if obstructs(s.formationSafetyVehicle) then return end
+  for _, other in ipairs(s.initialOrder) do
+    if other.id ~= slot.id and obstructs(getObjectByID(other.id)) then return end
+  end
+  s.formationWarmupId, s.nextFormationWarmupAt, slot.nextWarmupAt = slot.id, now + 2.5, now + 15
+  car:queueLuaCommand(string.format("if allRacingSimTires then allRacingSimTires.beginFormationWarmup(%.2f) end", limit / 3.6))
+end
+
+local function observeRollingStart(s, orderOnly)
+  if not orderOnly and s.rollingGrid and inFinalFormationSector(s, s.initialOrder[1].id) then
+    s.rollingRows = rollingFormation.update(s.rollingGrid, s.retired, formationSpeedLimit(s, 1))
+  end
   for index, slot in ipairs(s.initialOrder) do
     local car = getObjectByID(slot.id)
-    if car then
+    if car and s.race.states[slot.id].active and not s.gridParked[slot.id] and not s.retired[slot.id]
+        and (not orderOnly or not s.formationCrossed[slot.id]) then
       local speed = car:getVelocity():length() * 3.6
-      local limit = s.formationSpeedKph
-      if speed > limit + 6 then
+      local limit = formationSpeedLimit(s, index)
+      if not orderOnly and s.formationSpeedEnforced and speed > limit + 6
+          and (not s.formationApproachKph or s.race.time - (s.formationPhaseChangedAt or 0) >= 3) then
         recordFormationPenalty(s, slot.id, "FORMATION_SPEED", "Formation speeding",
           string.format("%.1f km/h recorded during the %d km/h formation lap.", speed, limit))
       end
       local previousSlot = s.initialOrder[index - 1]
-      local ahead = previousSlot and getObjectByID(previousSlot.id)
+      local ahead = previousSlot and getObjectByID(previousSlot.id) or s.formationSafetyVehicle
+      local rowReference, rowGap = rollingFormation.getReference(s.rollingGrid, slot.id, s.retired)
+      ahead = rowReference or ahead
       if ahead then
         local separation = ahead:getPosition() - car:getPosition()
-        if separation:squaredLength() < 60 ^ 2 then
+        if separation:squaredLength() < 60 ^ 2 and car:getDirectionVector():dot(ahead:getDirectionVector()) > 0.65 then
           local along = separation:dot(ahead:getDirectionVector())
-          limit = math.min(limit, math.max(0, ahead:getVelocity():length() * 3.6 + (along - 8) * 1.7))
-          if along < -5 and ahead:getVelocity():length() > 2 then
-            recordFormationPenalty(s, slot.id, "FORMATION_ORDER", "Formation order violation",
-              string.format("The car passed the car ahead before green (%.1f m).", -along))
+          local gap = rowGap or (s.formationTireWarmup and not s.rollingHandoffAt and 22 or 8)
+          limit = math.min(limit, math.max(0, ahead:getVelocity():length() * 3.6 + (along - gap) * 1.7))
+          if along < -5 and ahead:getVelocity():length() > 2 and s.formationPassEnforced then
+            local isSafety = ahead == s.formationSafetyVehicle
+            recordFormationPenalty(s, slot.id, isSafety and "FORMATION_SAFETY_CAR_PASS" or "FORMATION_ORDER",
+              isSafety and "Overtaking the formation safety car" or "Formation order violation",
+              string.format("The car passed the %s before green (%.1f m).", isSafety and "safety car" or "car ahead", -along))
           end
         end
       end
-      if slot.id ~= s.playerId then capAi(s, slot.id, limit) end
+      if not orderOnly then
+        if index == 1 and s.rollingRows and s.rollingRows.active and not s.rollingRows.ready then
+          limit = math.max(0, limit - 4)
+        end
+        if slot.id ~= s.playerId and not s.gridReturning[slot.id] then capAi(s, slot.id, limit) end
+        tryFormationWarmup(s, slot, car, speed, limit)
+      end
     end
   end
 end
@@ -518,12 +796,180 @@ local function stopRetiredDriver(s, id, vehicle, reason)
     s.playerRetiredAt = s.race.time
   else
     driver.active = false
-    if vehicle and not raceAiPit.stopInPitLane(s.aiPit, id, vehicle, reason) then
-      vehicle:queueLuaCommand("ai.setMode('stop')")
+    if not s.startAt and s.startProcedure == "standingFormation" then
+      teamPits.cancelBayManeuver(id)
+      if vehicle then teamPits.hold(vehicle) end
+    elseif vehicle and not raceAiPit.stopInPitLane(s.aiPit, id, vehicle, reason) then
+      teamPits.hold(vehicle)
     end
   end
   -- The native race cleanup resolves the vehicle without checking for nil.
   if not vehicle then driver.isAiVeh = false end
+end
+
+local function enteringGrid(s, id)
+  if s.gridReturning[id] then return true end
+  if s.formationSafetyActive and not s.formationSafetyClear and s.formationSafetyPhase ~= "pitting" then return false end
+  s.gridReturning[id] = inFinalFormationSector(s, id)
+  return s.gridReturning[id]
+end
+
+local function gridPathBlocked(s, slot, vehiclePosition, heading, speed, distance)
+  local laneSide = vec3(-heading.y, heading.x, 0)
+  local lookAhead = math.min(8, 4.5 + speed * 0.65, distance + 2.5)
+  for _, other in ipairs(s.initialOrder) do
+    local car = other.id ~= slot.id and getObjectByID(other.id)
+    if car and car:getVelocity():squaredLength() <= math.max(1.5, speed - 0.8) ^ 2 then
+      local otherPosition = car:getPosition()
+      local nearby = otherPosition - vehiclePosition
+      local ahead = nearby:dot(heading)
+      if ahead > 0.25 and ahead < lookAhead and math.abs(nearby:dot(laneSide)) < 2 and math.abs(nearby.z) < 1.8 then
+        return true
+      end
+      local box = otherPosition - slot.position
+      if distance < 8 and math.abs(box:dot(slot.heading)) < 2.5 and math.abs(box:dot(slot.left)) < 1.8
+          and math.abs(box.z) < 1.8 then return true end
+    end
+  end
+  return false
+end
+
+local function updateAiGridApproach(s, slot, vehicle, position, heading, speed, distance, inside, dt)
+  if inside and distance <= 1.1 and speed <= 2.6 then
+    if slot.gridApproach then teamPits.cancelBayManeuver(vehicle) else teamPits.hold(vehicle) end
+    slot.gridBraking = true
+    return
+  end
+
+  local blocked = gridPathBlocked(s, slot, position, heading, speed, distance)
+  if slot.gridApproach then
+    slot.gridStillFor = speed <= parkingSpeed and slot.gridStillFor + dt or 0
+    if not blocked and slot.gridStillFor < 2.5 then return end
+    teamPits.cancelBayManeuver(vehicle)
+    slot.gridApproach, slot.gridHeld = nil, true
+  end
+  if blocked then
+    capAi(s, slot.id, 0)
+    return
+  end
+
+  if teamPits.enterGridSlot(vehicle, slot) then
+    slot.gridApproach, slot.gridHeld, slot.gridStillFor = true, nil, 0
+    return
+  end
+  if slot.gridHeld and distance > 2.5 then
+    s.race:startAiVehicle(slot.id)
+    s.aiLimits[slot.id], slot.gridHeld = nil, nil
+  end
+  local approachSpeed = distance > 0 and teamPits.getGridApproachSpeed(distance) * 3.6 or 0
+  capAi(s, slot.id, math.min(s.formationSpeedKph, approachSpeed))
+end
+
+local function parkOnGrid(s, slot, vehicle, dt)
+  if not enteringGrid(s, slot.id) then return false end
+  local position, heading = vehicle:getPosition(), vehicle:getDirectionVector()
+  local offset = position - slot.position
+  local along, side = offset:dot(slot.heading), offset:dot(slot.left)
+  local speed = vehicle:getVelocity():length()
+  local facing = heading:dot(slot.heading)
+  local inside = math.abs(along) <= 2.4 and math.abs(side) <= 1.25 and math.abs(offset.z) <= 1.5 and facing >= 0.86
+  if slot.id ~= s.playerId and not slot.gridBraking then
+    updateAiGridApproach(s, slot, vehicle, position, heading, speed, -along, inside, dt)
+  end
+  slot.stationaryFor = inside and speed <= parkingSpeed and (slot.stationaryFor or 0) + dt or 0
+  if slot.stationaryFor < parkingSeconds then return false end
+  if slot.gridApproach then teamPits.cancelBayManeuver(vehicle) end
+  vehicle:queueLuaCommand("controller.setFreeze(1)")
+  s.gridParked[slot.id] = true
+  if not s.regroupStarted then
+    s.regroupStarted = true
+    message("Form the grid | Stop in your assigned box for the standing start.")
+  end
+  if slot.id == s.playerId then s.playerGridAt = s.race.time end
+  return true
+end
+
+local function standingGreen(s)
+  local race = s.race
+  race.path.config.rollingStart = false
+  race.checkpointTimes = {}
+  for _, slot in ipairs(s.initialOrder) do
+    local id = slot.id
+    if s.gridParked[id] then
+      local driver = race.states[id]
+      driver.currentLap, driver.startTime, driver.aiPathIdx = 0, race.time, 1
+      driver.waitingForRollingStart, driver.timeDifferenceToFirst = false, 0
+      driver.historicTimes, driver.historicSegments = {}, {}
+      driver.currentTimes, driver.currentHistory, driver.completedPacenotes = {}, {}, {}
+      driver.bestLapTime, driver.events, driver.eventLog = {}, {}, {}
+      driver.currentSegments = race.path.config.startSegments
+      if race.recoveryStates then race.recoveryStates[id] = {} end
+      race:findNextPathnodes(id)
+      s.formationCrossed[id], s.aiLimits[id] = true, nil
+      local vehicle = getObjectByID(id)
+      if vehicle then
+        local position = vehicle:getPosition()
+        local rotation = quatFromDir(vehicle:getDirectionVector(), vehicle:getDirectionVectorUp())
+        for index, offset in ipairs(driver.wheelOffsets) do
+          local corner = rotation * offset + position
+          driver.currentCorners[index]:set(corner)
+          driver.previousCorners[index]:set(corner)
+        end
+        vehicle:queueLuaCommand("controller.setFreeze(0)")
+        if id ~= s.playerId then
+          vehicle:queueLuaCommand("input.event('parkingbrake', 0, 2)")
+          race:startAiVehicle(id)
+          setAiLimit(vehicle)
+        end
+      end
+    end
+  end
+  if s.trackLimits then s.trackLimits = trackLimits.new(race) end
+  goGreen(s, race.time)
+  guihooks.trigger("ScenarioFlashMessage", {{"GO", 1, "", true}})
+end
+
+local function drawGridSlot(slot)
+  local center = slot.position + vec3(0, 0, 0.15)
+  local longitudinal, crosswise = slot.heading * 2.4, slot.left * 1.25
+  local corners = {center + longitudinal + crosswise, center + longitudinal - crosswise,
+    center - longitudinal - crosswise, center - longitudinal + crosswise}
+  local color = ColorF(1, 0.8, 0.28, 0.95)
+  for index, point in ipairs(corners) do debugDrawer:drawLine(point, corners[index % #corners + 1], color) end
+  debugDrawer:drawTextAdvanced(center + vec3(0, 0, 0.45), "YOUR GRID BOX " .. slot.number, ColorF(1, 1, 1, 1),
+    true, false, ColorI(12, 50, 48, 225))
+end
+
+local function regroupGrid(s, player, dt)
+  if enteringGrid(s, s.playerId) and not s.gridParked[s.playerId]
+      and (player:getPosition() - s.playerGridSlot.position):squaredLength() <= 90 ^ 2 then
+    drawGridSlot(s.playerGridSlot)
+  end
+  local allParked = true
+  for _, slot in ipairs(s.initialOrder) do
+    local id = slot.id
+    if not s.gridParked[id] and not s.retired[id] then
+      local vehicle = id == s.playerId and player or getObjectByID(id)
+      if not vehicle or not s.race.states[id].active then
+        stopRetiredDriver(s, id, vehicle, "Car retired during the formation lap.")
+      elseif not parkOnGrid(s, slot, vehicle, dt) then
+        if id ~= s.playerId and s.playerGridAt and s.race.time - s.playerGridAt >= gridWaitSeconds then
+          stopRetiredDriver(s, id, vehicle, "Car did not reach its grid box after the formation lap.")
+        else
+          allParked = false
+        end
+      end
+    end
+  end
+  if not allParked or s.formationSafetyActive and not s.formationSafetyClear then return end
+  s.startCountdownAt = s.startCountdownAt or s.race.time
+  local remaining = math.ceil(startCountdownSeconds - (s.race.time - s.startCountdownAt))
+  if remaining <= 0 then
+    standingGreen(s)
+  elseif remaining ~= s.countdownRemaining then
+    s.countdownRemaining = remaining
+    guihooks.trigger("ScenarioFlashMessage", {{tostring(remaining), 1, "", true}})
+  end
 end
 
 local function playerParking(s, player, dt)
@@ -628,11 +1074,33 @@ function M.update(dt, recoveringPlayer)
   if player and not s.generic and not s.checkeredAt then safetyCar.drawBay(player:getPosition()) end
 
   if not s.startAt then
+    updateFormationSafety(s, dt)
+    if s.formationGridHeld then return end
     observeRollingStart(s)
+    if s.startProcedure == "standingFormation" then
+      regroupGrid(s, player, dt)
+    elseif s.startProcedure == "rollingApproach" and not isPoleAvailable(s) then
+      for id in pairs(s.formationCrossed) do
+        if s.race.states[id].active and getObjectByID(id) then
+          goGreen(s, s.race.time)
+          break
+        end
+      end
+    end
     return
   end
   local wasRed = s.control.mode == "red"
   if not s.checkeredAt then
+    if not s.crossedStartField and (s.rollingRelease == "wet" or s.rollingRelease == "endurance") then
+      observeRollingStart(s, true)
+      s.crossedStartField = true
+      for _, slot in ipairs(s.initialOrder) do
+        if s.race.states[slot.id].active and not s.retired[slot.id] and not s.formationCrossed[slot.id] then
+          s.crossedStartField = false
+          break
+        end
+      end
+    end
     local function readyToRestart()
       if not s.inPit or player:getVelocity():length() > 1 then return false end
       for id, driver in pairs(s.race.states) do
@@ -648,6 +1116,9 @@ function M.update(dt, recoveringPlayer)
       local pit = raceAiPit.getCar(s.aiPit, id)
       return pit and pit.inPit
     end, s.aiPit and s.aiPit.route, not s.generic and readyToRestart or nil)
+  elseif safetyCar.getPhase() and safetyCar.getPhase() ~= "standby" then
+    safetyCar.update(dt)
+    if safetyCar.getPhase() == "track" then safetyCar.callIn() end
   end
   local red = s.control.mode == "red"
   if red and not wasRed then
@@ -782,7 +1253,8 @@ function M.getState()
   local snapshot = not s.generic and practice.getState() or {pit = {}}
   local driver = s.race.states[s.playerId]
   local raceElapsed = elapsed(s)
-  local phase = "formation"
+  local phase = s.startCountdownAt and "startCountdown" or s.regroupStarted and "regroup"
+    or s.startProcedure == "rollingApproach" and "rollingApproach" or "formation"
   if s.finishStatus then phase = "complete"
   elseif s.playerFinishAt then phase = "returning"
   elseif s.checkeredAt then phase = "checkered"
@@ -791,7 +1263,7 @@ function M.getState()
   local pitStatus = snapshot.pit.status
   local pitMessage = snapshot.pit.message
   if s.mandatoryService and not s.startAt then
-    pitStatus, pitMessage = "closed", "The mandatory pit window starts after the formation lap."
+    pitStatus, pitMessage = "closed", "The mandatory pit window starts when the race goes green."
   elseif s.mandatoryService and snapshot.pit.status == "track" then
     if s.service then
       pitStatus, pitMessage = "completed", "Mandatory pit stop complete."
@@ -816,8 +1288,46 @@ function M.getState()
 
   local flag = s.control.flag or {code = "green", message = "Track clear."}
   if not s.startAt then
-    flag = {code = "formation", label = "Formation lap", message = "Maintain grid order until green at the line.",
-      speedLimitKph = s.formationSpeedKph}
+    local label, instruction = "Formation lap", "Maintain grid order until green at the line."
+    if s.formationGridHeld then
+      label = s.formationSafetyPhase == "scouting" and "Safety car reconnaissance lap"
+        or s.formationSafetyPhase == "grid" and "Safety car on the grid" or "Safety car leaving pits"
+      instruction = "Hold your grid position until Race Control releases the field."
+    elseif phase == "startCountdown" then
+      label, instruction = "Start in " .. s.countdownRemaining, "Hold position until green."
+    elseif phase == "regroup" then
+      label, instruction = "Form the grid", "Stop in your assigned box at grid position " .. s.playerGridSlot.number .. "."
+    elseif s.formationSafetyPhase == "leading" then
+      if s.rollingRelease == "gt" or s.rollingRelease == "endurance" then
+        label, instruction = "Leading car on track", "Follow the leading car in grid order."
+      else
+        label, instruction = "Safety car leading formation", "Follow the safety car in grid order."
+      end
+    elseif s.formationSafetyPhase == "approaching" then
+      label, instruction = "Leading car slowing for the pits", "Close up at 50 km/h and hold your position."
+    elseif s.formationSafetyPhase == "pitting" then
+      label, instruction = "Formation car entering pits", "Maintain grid order until the start."
+    elseif phase == "rollingApproach" then
+      label = "Rolling approach"
+    elseif s.startProcedure == "standingFormation" then
+      instruction = "Maintain grid order and return to your assigned grid box."
+    end
+    if s.rollingHandoffAt and s.startProcedure == "rolling" then
+      label = s.formationSafetyClear and "Pole sitter sets the pace" or label
+      if s.rollingRelease == "gt" then
+        instruction = "Build speed gradually behind the pole sitter. Wait for green."
+      elseif s.rollingRelease == "endurance" then
+        instruction = "Hold the pace and keep your position until you cross the line."
+      elseif s.rollingRelease == "wet" then
+        instruction = "Stay in single file. Overtaking opens at the line."
+      end
+    end
+    if s.rollingRows and s.rollingRows.active then
+      instruction = string.format("Form two columns. Take row %d on the %s and hold until green.",
+        s.rollingRows.playerRow, s.rollingRows.playerSide)
+    end
+    flag = {code = "formation", label = label, message = instruction,
+      speedLimitKph = phase ~= "startCountdown" and math.floor(formationSpeedLimit(s, s.playerGridIndex) + 0.5) or nil}
   elseif s.checkeredAt then
     local text = "Finish this lap."
     if s.finishStatus then text = "Session complete."
@@ -834,11 +1344,14 @@ function M.getState()
   return {
     phase = phase,
     elapsedSeconds = raceElapsed,
-    durationSeconds = s.durationSeconds,
+    durationSeconds = s.timeLimited and s.durationSeconds or nil,
     lapCount = s.lapCount,
-    remainingSeconds = math.max(0, s.durationSeconds - raceElapsed),
+    remainingSeconds = s.timeLimited and math.max(0, s.durationSeconds - raceElapsed) or nil,
     bestLapMs = best and math.floor(best * 1000 + 0.5) or nil,
     completedLaps = #s.laps[s.playerId],
+    formationLap = not s.startAt and s.formationLaps > 1
+      and math.min(s.formationLaps, (s.formationCompleted[s.playerId] or 0) + 1) or nil,
+    formationLaps = not s.startAt and s.formationLaps > 1 and s.formationLaps or nil,
     position = position,
     pitStatus = pitStatus,
     pitMessage = pitMessage,
@@ -915,6 +1428,7 @@ function M.result()
 
   return deepcopy({
     service = s.service,
+    lapCount = s.lapCount,
     completedLaps = #s.laps[s.playerId],
     bestLapMs = s.bestLap[s.playerId] and math.floor(s.bestLap[s.playerId] * 1000 + 0.5) or nil,
     leaderLaps = leaderLaps(s),
@@ -931,6 +1445,8 @@ function M.stop()
   if not session then return end
   local s = session
   session = nil
+  cancelFormationWarmup(s)
+  holdFormationGrid(s, false)
   raceControl.stop()
   raceAiPit.stop(s.aiPit)
   practice.stop()
@@ -938,7 +1454,10 @@ function M.stop()
   s.race.updateVehicle = s.originalUpdateVehicle
   s.race.path.config.rollingStart = s.wasRolling
   for _, id in ipairs(s.race.vehIds) do
-    if not getObjectByID(id) then s.race.states[id].isAiVeh = false end
+    local vehicle = getObjectByID(id)
+    if not s.startAt and s.startProcedure == "standingFormation" then teamPits.cancelBayManeuver(id) end
+    if not vehicle then s.race.states[id].isAiVeh = false
+    elseif not s.startAt and s.gridParked[id] then vehicle:queueLuaCommand("controller.setFreeze(0)") end
   end
   releaseAi(s)
 end

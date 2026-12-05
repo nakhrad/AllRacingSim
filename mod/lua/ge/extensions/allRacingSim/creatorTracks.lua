@@ -3,12 +3,15 @@ local M = {}
 local saveDir = "/settings/allracingsim/"
 local savePath = saveDir .. "tracks.json"
 local exportDir = saveDir .. "routes/"
+local stockRaceFile = "/gameplay/missions/hirochi_raceway/aiRace/001-Short/race.race.json"
 local stockLayout = {
   id = "hirochi-short", name = "Hirochi Raceway · Short Course", level = "hirochi_raceway",
-  kind = "circuit", source = "stock", playable = true
+  kind = "circuit", source = "stock", playable = true, raceFile = stockRaceFile,
+  lapLengthKm = 2.196 -- BeamNG's Hirochi Short AI route length, rounded to the nearest metre.
 }
 local saved, loadError, levels, nativeLayouts, nativeById
 local authoring, preview
+local measuredLaps = {}
 local loadTimeout = 180
 local previewRange = 250
 
@@ -18,6 +21,10 @@ end
 
 local function distanceSquared(a, b)
   return (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2
+end
+
+local function validLapLength(value)
+  if goodNumber(value, 0.05, 200) then return math.floor(value * 1000 + 0.5) / 1000 end
 end
 
 local function normalizePose(raw, level)
@@ -56,7 +63,18 @@ local function normalizeLayout(raw, id)
     return nil, "Choose an installed BeamNG level."
   end
   local level, kind = raw.level, raw.kind
-  if kind ~= "circuit" and kind ~= "stage" then return nil, "Choose circuit or point-to-point." end
+  if kind ~= "circuit" and kind ~= "stage" and kind ~= "grid" then
+    return nil, "Choose circuit, point-to-point, or starting grid."
+  end
+
+  local gridOnly = kind == "grid"
+  local gridSlots = normalizePoses(raw.gridSlots or {}, level, gridOnly and 1 or 0, 32, 3, true)
+  if not gridSlots then return nil, "Capture separate grid slots on the same level, with pole position first." end
+  local revision = goodNumber(raw.revision, 1, 1000000000) and raw.revision % 1 == 0 and raw.revision or 1
+  if gridOnly then
+    return {id = id, name = name, level = level, kind = kind, source = "custom", playable = false, timedOnly = true,
+      revision = revision, gridSlots = gridSlots, checkpoints = {}, boxes = {}, pitWaypoints = {}}
+  end
 
   local checkpoints = normalizePoses(raw.checkpoints, level, kind == "circuit" and 3 or 2, 80, 6, false)
   if not checkpoints or kind == "circuit" and distanceSquared(checkpoints[1], checkpoints[#checkpoints]) < 6 ^ 2 then
@@ -84,11 +102,10 @@ local function normalizeLayout(raw, id)
     end
     if distanceSquared(entry, exit) < 12 ^ 2 then return nil, "Place pit entry and exit at least 12 metres apart." end
   end
-  local revision = goodNumber(raw.revision, 1, 1000000000) and raw.revision % 1 == 0 and raw.revision or 1
   return {id = id, name = name, level = level, kind = kind, source = "custom", playable = true, timedOnly = true,
     revision = revision, checkpoints = checkpoints,
     checkpointRadius = checkpointRadius, start = start, entry = entry, exit = exit, boxes = boxes, pitWaypoints = pitWaypoints,
-    pitSpeedKph = pitSpeedKph, gateHalfWidth = gateHalfWidth}
+    gridSlots = gridSlots, pitSpeedKph = pitSpeedKph, gateHalfWidth = gateHalfWidth}
 end
 
 function M.load()
@@ -150,6 +167,15 @@ function M.refresh()
         kind = (rules.closed == true or missionType == "aiRace" and rules.closed ~= false) and "circuit" or "stage",
         source = "native", playable = true,
         timedOnly = missionType ~= "aiRace"}
+      if layout.kind == "circuit" then
+        layout.lapLengthKm = validLapLength(rules.lapLengthKm)
+        if missionType == "aiRace" then
+          layout.raceFile = type(rules.raceFile) == "string" and rules.raceFile
+            or ("/gameplay/missions/" .. id .. "/race.race.json")
+          layout.missionFolder = mission.missionFolder or ("/gameplay/missions/" .. id)
+          if layout.raceFile == stockRaceFile then layout.lapLengthKm = layout.lapLengthKm or stockLayout.lapLengthKm end
+        end
+      end
       nativeLayouts[#nativeLayouts + 1] = layout
       nativeById[layout.id] = layout
     end
@@ -171,11 +197,6 @@ local function findLayout(id)
   return nativeById[id]
 end
 
-function M.get(id)
-  local layout = findLayout(id)
-  return layout and deepcopy(layout)
-end
-
 function M.getLevel(id)
   local layout = findLayout(id)
   return layout and layout.level
@@ -191,6 +212,56 @@ local function onLevel(level)
   return current and current:lower() == level:lower()
 end
 
+local function readRaceData(file, folder)
+  if type(file) ~= "string" or file == "" then return end
+  local candidate = folder and (folder .. "/" .. file)
+  local path = FS:fileExists(file) and file or (candidate and FS:fileExists(candidate) and candidate)
+  if path then return jsonReadFile(path) end
+end
+
+local function lapLength(layout)
+  return layout.lapLengthKm or measuredLaps[layout.id] or nil
+end
+
+local function measureLap(layout)
+  local data = readRaceData(layout.raceFile, layout.missionFolder)
+  if type(data) ~= "table" or type(data.classification) ~= "table"
+      or not data.classification.closed or data.classification.branching then return end
+  local route = require("/lua/ge/extensions/gameplay/race/path")()
+  route:onDeserialized(data)
+  route:autoConfig()
+  local waypoints = route:getAiPath()
+  if #waypoints ~= #route.segments.sorted then return end
+  return validLapLength(route.aiPathDistance / 1000)
+end
+
+local function measureAvailableLap(layout)
+  if layout.kind ~= "circuit" or not layout.raceFile or lapLength(layout) or measuredLaps[layout.id] == false
+      or not onLevel(layout.level) then return end
+  local levelMap = map and map.getMap and map.getMap()
+  if not levelMap or not levelMap.nodes or not next(levelMap.nodes) then return end
+  local ok, value = pcall(measureLap, layout)
+  measuredLaps[layout.id] = ok and value or false
+end
+
+function M.getLapLengthKm(id)
+  local layout = findLayout(id)
+  if not layout then return end
+  measureAvailableLap(layout)
+  return lapLength(layout)
+end
+
+local function copyLayout(layout)
+  local result = deepcopy(layout)
+  result.lapLengthKm = lapLength(layout)
+  return result
+end
+
+function M.get(id)
+  local layout = findLayout(id)
+  return layout and copyLayout(layout)
+end
+
 local function sessionActive()
   local manager = gameplay_missions_missionManager
   return (manager and (manager.getForegroundMissionId()
@@ -202,19 +273,24 @@ end
 function M.getState()
   M.load()
   if not levels then M.refresh() end
-  local layouts = {deepcopy(stockLayout)}
-  for _, layout in ipairs(saved.layouts) do layouts[#layouts + 1] = deepcopy(layout) end
-  for _, layout in ipairs(nativeLayouts) do layouts[#layouts + 1] = deepcopy(layout) end
+  local active = sessionActive()
+  if not active then
+    measureAvailableLap(stockLayout)
+    for _, layout in ipairs(nativeLayouts) do measureAvailableLap(layout) end
+  end
+  local layouts = {copyLayout(stockLayout)}
+  for _, layout in ipairs(saved.layouts) do layouts[#layouts + 1] = copyLayout(layout) end
+  for _, layout in ipairs(nativeLayouts) do layouts[#layouts + 1] = copyLayout(layout) end
   local level = currentLevel()
   if authoring and onLevel(authoring.level) then level = authoring.level end
   return {layouts = layouts, levels = deepcopy(levels), currentLevel = level,
-    canCapture = level ~= nil and not sessionActive() and not (authoring and authoring.loading)
+    canCapture = level ~= nil and not active and not (authoring and authoring.loading)
       and be ~= nil and be:getPlayerVehicle(0) ~= nil,
     authoring = authoring and {level = authoring.level, loading = authoring.loading},
     previewActive = preview ~= nil, error = loadError}
 end
 
-function M.capture()
+function M.capture(target)
   local level = currentLevel()
   local vehicle = level and be and be:getPlayerVehicle(0)
   if not vehicle then return nil, "Load a level in Freeroam and park at the point you want to capture." end
@@ -225,6 +301,12 @@ function M.capture()
   end
 
   local position, forward = vehicle:getPosition(), vehicle:getDirectionVector()
+  if target == "gridSlots" then
+    local bounds = vehicle:getSpawnWorldOOBB()
+    if not bounds then return nil, "Wait for the car to finish spawning before capturing its grid position." end
+    local frontLeft, frontRight = vec3(bounds:getPoint(0)), vec3(bounds:getPoint(3))
+    position = (frontLeft + frontRight) * 0.5
+  end
   local width = math.sqrt(forward.x ^ 2 + forward.y ^ 2)
   if width < 0.5 then return nil, "Point the car along the road before capturing." end
   local heading = vec3(forward.x / width, forward.y / width, 0)
@@ -277,15 +359,15 @@ function M.endAuthoring()
   return true
 end
 
-local function buildPreview(level, entry, exit, boxes, waypoints, start, checkpoints, width, radius)
+local function buildPreview(level, entry, exit, boxes, waypoints, start, checkpoints, gridSlots, width, radius)
   local result = {level = level, lines = {}, labels = {}}
   local green, red, blue, yellow = ColorF(0.22, 1, 0.62, 1), ColorF(1, 0.43, 0.32, 1),
     ColorF(0.4, 0.83, 1, 1), ColorF(1, 0.79, 0.25, 1)
-  local up = vec3(0, 0, 1)
+  local purple, up = ColorF(0.82, 0.65, 1, 1), vec3(0, 0, 1)
   local function line(from, to, color)
     result.lines[#result.lines + 1] = {from = from, to = to, color = color}
   end
-  local function mark(pose, label, color, span, box)
+  local function mark(pose, label, color, span, box, grid)
     local center = vec3(pose.x, pose.y, pose.z + 0.15)
     local forward = vec3(pose.nx, pose.ny, 0)
     local side = vec3(-pose.ny, pose.nx, 0)
@@ -294,9 +376,11 @@ local function buildPreview(level, entry, exit, boxes, waypoints, start, checkpo
     line(arrow, arrow - forward * 0.9 + side * 0.6, color)
     line(arrow, arrow - forward * 0.9 - side * 0.6, color)
     if box then
-      local halfWidth, halfLength = side * 1.5, forward * 3
-      local a, b = center + halfWidth + halfLength, center - halfWidth + halfLength
-      local c, d = center - halfWidth - halfLength, center + halfWidth - halfLength
+      local halfWidth = side * 1.5
+      local front = grid and center or center + forward * 3
+      local rear = center - forward * (grid and 5.5 or 3)
+      local a, b = front + halfWidth, front - halfWidth
+      local c, d = rear - halfWidth, rear + halfWidth
       line(a, b, color)
       line(b, c, color)
       line(c, d, color)
@@ -318,6 +402,7 @@ local function buildPreview(level, entry, exit, boxes, waypoints, start, checkpo
     if previous then line(previous, center, blue) end
   end
   for index, pose in ipairs(boxes) do mark(pose, "Pit box " .. index, yellow, nil, true) end
+  for index, pose in ipairs(gridSlots) do mark(pose, "Grid " .. index, purple, nil, true, true) end
   if start then mark(start, "Start position", green) end
   for index, pose in ipairs(checkpoints) do mark(pose, "Checkpoint " .. index, blue, radius) end
   return result
@@ -336,12 +421,14 @@ function M.setPreview(raw)
   local boxes = normalizePoses(raw.boxes or {}, level, 0, 32, 0, false)
   local waypoints = normalizePoses(raw.pitWaypoints or {}, level, 0, 40, 0, false)
   local checkpoints = normalizePoses(raw.checkpoints or {}, level, 0, 80, 0, false)
-  if raw.entry and not entry or raw.exit and not exit or raw.start and not start or not boxes or not waypoints or not checkpoints then
+  local gridSlots = normalizePoses(raw.gridSlots or {}, level, 0, 32, 0, false)
+  if raw.entry and not entry or raw.exit and not exit or raw.start and not start or
+      not boxes or not waypoints or not checkpoints or not gridSlots then
     return nil, "Preview requires valid points captured on this map."
   end
   local width = goodNumber(raw.gateHalfWidth, 2, 20) and raw.gateHalfWidth or 6.5
   local radius = goodNumber(raw.checkpointRadius, 3, 60) and raw.checkpointRadius or 12
-  preview = buildPreview(level, entry, exit, boxes, waypoints, start, checkpoints, width, radius)
+  preview = buildPreview(level, entry, exit, boxes, waypoints, start, checkpoints, gridSlots, width, radius)
   return true
 end
 
@@ -447,6 +534,10 @@ local function buildRaceData(layout)
   if not layout.start then position = position - forward * 8 end
   local start = route.startPositions:create("Race start")
   start:set(position, quatFromDir(forward, vec3(0, 0, 1)))
+  for index, slot in ipairs(layout.gridSlots) do
+    local gridStart = route.startPositions:create("Racer Start " .. index)
+    gridStart:set(vec3(slot.x, slot.y, slot.z), quatFromDir(vec3(slot.nx, slot.ny, 0), vec3(0, 0, 1)))
+  end
   if layout.kind == "circuit" then route.rollingStartPosition = start.id end
   local data = route:onSerialize()
   data.closed = data.classification.closed
@@ -459,10 +550,62 @@ end
 function M.exportRoute(id)
   local layout = M.get(id)
   if not layout or layout.source ~= "custom" then return nil, "Choose a saved custom layout to export." end
+  if layout.kind == "grid" then return nil, "Use this starting grid with an AI race layout on the same map." end
   local file = exportDir .. id .. ".race.json"
   if not FS:directoryExists(exportDir) then FS:directoryCreate(exportDir, true) end
   if not jsonWriteFile(file, buildRaceData(layout), true, nil, true) then return nil, "Could not write the BeamNG race path." end
   return file
+end
+
+function M.prepareGridRoute(mission, gridLayout, count)
+  local layout = type(gridLayout) == "string" and findLayout(gridLayout) or gridLayout
+  local missionLevel = (mission.startTrigger or {}).level
+  if type(layout) ~= "table" or layout.source ~= "custom" or type(missionLevel) ~= "string"
+      or layout.level:lower() ~= missionLevel:lower() then
+    return nil, "Choose a captured starting grid on this round's map."
+  end
+  if type(layout.gridSlots) ~= "table" or #layout.gridSlots < count then
+    return nil, "Capture at least " .. count .. " starting-grid slots for the race entries."
+  end
+  local file = (mission.fgVariables or {}).raceFile or (mission.missionTypeData or {}).raceFile
+  local data = readRaceData(file, mission.missionFolder)
+  if type(data) ~= "table" or type(data.pathnodes) ~= "table" or #data.pathnodes < 2
+      or type(data.segments) ~= "table" or #data.segments < 1 then
+    return nil, "This AI race does not provide a readable BeamNG race path."
+  end
+
+  -- Keep every native ID and recovery location. Replace the numbered position names only.
+  local grid, highestId = {}, 0
+  for _, name in ipairs({"pathnodes", "segments", "startPositions", "pacenotes"}) do
+    for _, item in ipairs(data[name] or {}) do highestId = math.max(highestId, tonumber(item.oldId) or 0) end
+  end
+  data.startPositions = data.startPositions or {}
+  for _, position in ipairs(data.startPositions) do
+    local name = type(position.name) == "string" and position.name:lower()
+    local index = name and name:find("start", 1, true) and tonumber(name:match("(%d+)"))
+    if index then
+      if not grid[index] then grid[index] = position end
+      position.name = "Original grid position " .. index
+    end
+  end
+  for index, slot in ipairs(layout.gridSlots) do
+    local position = grid[index]
+    if not position then
+      highestId = highestId + 1
+      position = {oldId = highestId}
+      data.startPositions[#data.startPositions + 1] = position
+    end
+    local heading = quatFromDir(vec3(slot.nx, slot.ny, 0), vec3(0, 0, 1))
+    position.name, position.group = "Racer Start " .. index, "start"
+    position.pos, position.rot = {slot.x, slot.y, slot.z}, {heading.x, heading.y, heading.z, heading.w}
+  end
+
+  local path = exportDir .. nativeId(mission.id) .. "-grid.race.json"
+  if not FS:directoryExists(exportDir) then FS:directoryCreate(exportDir, true) end
+  if not jsonWriteFile(path, data, true, nil, true) then
+    return nil, "Could not apply the custom starting grid."
+  end
+  return path
 end
 
 local function resolveCustomTimeTrial(layout, missions)
@@ -514,6 +657,7 @@ function M.resolveMission(layout, sessionKind)
   local missions = gameplay_missions_missions
   if not missions then return nil, "BeamNG's mission system is unavailable." end
   if layout.source == "custom" then
+    if layout.kind == "grid" then return nil, "Use this starting grid alongside a race layout on the same map." end
     if sessionKind == "race" then
       return nil, "Use a timed session for an authored layout. Live grid races need a verified race mission and pit route."
     end

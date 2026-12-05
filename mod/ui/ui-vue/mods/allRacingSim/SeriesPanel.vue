@@ -135,6 +135,8 @@
           <p v-if="!round.sessions?.length">Results appear as sessions finish.</p>
           <div v-for="session in round.sessions" :key="session.id" class="ars-series-session">
             <h4>{{ session.label }}</h4>
+            <p v-if="session.start">{{ raceStartProcedure(session.start).label }}</p>
+            <p v-if="session.kind === 'race' && raceLengthLabel(session)">{{ raceLengthLabel(session) }}</p>
             <p v-if="formatWeather(session.weather)">{{ formatWeather(session.weather) }}</p>
             <div v-if="session.classification?.length" class="ars-series-table-wrap">
               <table :aria-label="session.label + ' classification'">
@@ -205,7 +207,7 @@
 import { computed, reactive, ref, watch } from "vue"
 import { BngButton, BngDropdown, BngInput } from "@/common/components/base"
 import { formatTime } from "./formatTime.js"
-import { formatWeather } from "./weekendDisplay.js"
+import { formatWeather, raceLengthLabel, raceStartProcedure } from "./weekendDisplay.js"
 
 const props = defineProps({
   series: { type: Object, required: true },

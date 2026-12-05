@@ -47,17 +47,12 @@ def main() -> None:
         default=ROOT / "dist" / "AllRacingSim.zip",
         help="output ZIP path (default: dist/AllRacingSim.zip)",
     )
-    parser.add_argument("--build-number", type=int, help="append a CI build number to the project version")
     args = parser.parse_args()
 
     try:
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-        if not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", version):
-            raise ValueError("VERSION must contain a MAJOR.MINOR.PATCH version.")
-        if args.build_number is not None:
-            if args.build_number < 1:
-                raise ValueError("Build number must be positive.")
-            version = f"{version}+build.{args.build_number}"
+        if not re.fullmatch(r"v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", version):
+            raise ValueError("VERSION must use vMAJOR.MINOR.PATCH.")
         file_count = package_mod(ROOT / "mod", args.output, version)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")

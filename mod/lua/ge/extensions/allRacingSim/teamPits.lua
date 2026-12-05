@@ -13,6 +13,9 @@ local mergeGap = 11
 local queueGap = 18
 local repairExtension = "allRacingSimRepairs"
 local maneuvers = {}
+local gridApproachDistance = 55
+local gridApproachPace = 4.4
+local gridParkingPace = 1.45
 
 local function joinPath(path, part)
   for _, node in ipairs(part) do
@@ -232,20 +235,49 @@ function M.cancelBayManeuver(vehicle)
   if object then stopManeuver(object, true) end
 end
 
+function M.getGridApproachSpeed(distance)
+  if distance > gridApproachDistance then
+    return math.sqrt(gridApproachPace ^ 2 + 2 * 1.6 * (distance - gridApproachDistance))
+  end
+  return math.min(gridApproachPace, math.max(0.85, distance * 0.35))
+end
+
 local function startManeuver(vehicle, bay, target, phase)
   local origin = vehicle:getPosition()
   local advance, shift = (target - origin):dot(bay.heading), (target - origin):dot(bay.left)
-  if advance < 6 or advance > 23 then return false end
+  local grid = phase == "grid"
+  local alignDistance, slope, initialSpeed = advance, 0, 0
+  if grid then
+    if advance < 2.5 or advance > gridApproachDistance or math.abs(shift) > math.min(8, advance * 0.28) then return false end
+    local direction = vehicle:getDirectionVector()
+    local facing = direction:dot(bay.heading)
+    initialSpeed = vehicle:getVelocity():length()
+    if facing < 0.89 or initialSpeed > gridApproachPace + 1.3 then return false end
+    slope = math.max(-0.3, math.min(0.3, direction:dot(bay.left) / facing))
+    -- Complete the lane change before the box so the car can brake in a straight line.
+    alignDistance = math.min(advance, math.max(advance * 0.7, math.abs(shift) * 3.5))
+  elseif advance < 6 or advance > 23 then
+    return false
+  end
   local steps = math.ceil(advance / 1.35)
   local path, previous, time = {}, origin, 0
   for i = 0, steps + 2 do
     local ratio = i / steps
     local progress = math.min(1, ratio)
-    local turn = progress * progress * (3 - 2 * progress)
-    local point = origin + bay.heading * (advance * ratio) + bay.left * (shift * turn)
+    local distance = advance * ratio
+    local align = math.min(1, distance / alignDistance)
+    local turn = align * align * (3 - 2 * align)
+    local side = shift * turn + slope * alignDistance * align * (1 - align) ^ 2
+    local point = origin + bay.heading * distance + bay.left * side
     point.z = origin.z + (target.z - origin.z) * progress
     if i > 0 then
-      local speed = (phase == "entering" and progress >= 0.72) and 1.35 or 2.35
+      local speed = phase == "entering" and progress >= 0.72 and 1.35 or 2.35
+      if grid then
+        local midpoint = advance * (i - 0.5) / steps
+        local accelerating = math.sqrt(math.max(gridParkingPace, initialSpeed) ^ 2 + 1.5 * midpoint)
+        local braking = math.sqrt(gridParkingPace ^ 2 + 1.6 * math.max(0, advance - midpoint - 8))
+        speed = math.min(gridApproachPace, accelerating, braking)
+      end
       time = time + previous:distance(point) / speed
     end
     path[#path + 1] = {x = point.x, y = point.y, z = point.z, t = time}
@@ -269,12 +301,16 @@ local function startManeuver(vehicle, bay, target, phase)
       point.tx, point.ty = nil, nil
     end
     path[1].x, path[1].y, path[1].z = front.x, front.y, front.z
-    controller.setFreeze(false)
+    controller.setFreeze(0)
     ai.startFollowing({path = path}, nil, 0, 'neverReset')
   ]]
   maneuvers[vehicle:getID()] = {phase = phase, elapsed = 0, maximum = time + 8}
   vehicle:queueLuaCommand(command)
   return true
+end
+
+function M.enterGridSlot(vehicle, slot)
+  return startManeuver(vehicle, slot, slot.position, "grid")
 end
 
 function M.isParked(vehicle, bay)

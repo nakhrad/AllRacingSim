@@ -1,6 +1,7 @@
 local M = {}
 local sporting = require("/lua/ge/extensions/allRacingSim/sportingRules")
 local climate = require("/lua/ge/extensions/allRacingSim/raceClimate")
+local distance = require("/lua/ge/extensions/allRacingSim/raceDistance")
 
 local driverIds = {"player", "kestrel", "alder", "mason"}
 local defaultRoster = {
@@ -25,10 +26,10 @@ local presets = {
       {kind = "practice", label = "Free Practice 2", durationSeconds = 480, driver = 2},
       {kind = "qualifying", label = "Qualifying 1", durationSeconds = 300},
       {kind = "race", label = "Race 1", durationSeconds = 1080, mandatoryService = true, driverChange = true,
-        pitWindowOpenSeconds = 450, pitWindowCloseSeconds = 630},
+        pitWindowOpenSeconds = 450, pitWindowCloseSeconds = 630, formationSafetyCar = "lead", rollingRelease = "gt"},
       {kind = "qualifying", label = "Qualifying 2", durationSeconds = 300, driver = 2},
       {kind = "race", label = "Race 2", durationSeconds = 1080, driver = 2, mandatoryService = true, driverChange = true,
-        pitWindowOpenSeconds = 450, pitWindowCloseSeconds = 630}
+        pitWindowOpenSeconds = 450, pitWindowCloseSeconds = 630, formationSafetyCar = "lead", rollingRelease = "gt"}
     }
   },
   {
@@ -42,7 +43,8 @@ local presets = {
       {kind = "practice", label = "Free Practice 2", durationSeconds = 600},
       {kind = "practice", label = "Free Practice 3", durationSeconds = 600},
       {kind = "qualifying", label = "Qualifying", durationSeconds = 600},
-      {kind = "race", label = "Grand Prix", durationSeconds = 7200, lapCount = 25, start = "standing"}
+      {kind = "race", label = "Grand Prix", durationSeconds = 7200, lapCount = 25,
+        start = "standingFormation", formationSafetyCar = "standby"}
     }
   },
   {
@@ -66,7 +68,7 @@ local presets = {
     sessions = {
       {kind = "practice", label = "Free Practice", durationSeconds = 900},
       {kind = "qualifying", label = "Qualifying", durationSeconds = 720},
-      {kind = "race", label = "Endurance Race", durationSeconds = 3600}
+      {kind = "race", label = "Endurance Race", durationSeconds = 3600, formationSafetyCar = "lead", rollingRelease = "endurance"}
     }
   },
   {
@@ -156,6 +158,9 @@ local function normalizeSafetyCar(raw)
 end
 
 local gridOrders = {qualifying = true, reverseQualifying = true, roster = true, reversePrevious = true}
+local startProcedures = {standing = true, standingFormation = true, rollingApproach = true, rolling = true}
+local formationSafetyModes = {standby = true, lead = true, scout = true, grid = true}
+local rollingReleases = {line = true, gt = true, endurance = true, wet = true}
 local function normalizeSession(session, index, raceRules)
   if type(session) ~= "table" then return nil, "Choose a kind for session " .. index .. "." end
   local label = asText(session.label, 80)
@@ -183,15 +188,44 @@ local function normalizeSession(session, index, raceRules)
     result.safetyCar = vehicle
   end
 
-  result.start = session.start or "rolling"
+  result.start = session.start == nil and "rolling" or session.start
   result.grid = session.grid or "qualifying"
-  if result.start ~= "rolling" and result.start ~= "standing" then
-    return nil, "Choose a rolling or standing start for " .. label .. "."
+  if not startProcedures[result.start] then
+    return nil, "Choose a start procedure for " .. label .. "."
+  end
+  if result.start == "standingFormation" or result.start == "rolling" then
+    result.formationSafetyCar = session.formationSafetyCar or "standby"
+    if not formationSafetyModes[result.formationSafetyCar] then
+      return nil, "Choose a formation-lap safety-car procedure for " .. label .. "."
+    end
+    result.formationLaps = number(session.formationLaps == nil and 1 or session.formationLaps, 1, 5, true)
+    if not result.formationLaps then return nil, "Choose 1 to 5 formation laps for " .. label .. "." end
+    if session.formationTireWarmup ~= nil and type(session.formationTireWarmup) ~= "boolean" then
+      return nil, "Choose whether AI drivers warm their tires in " .. label .. "."
+    end
+    result.formationTireWarmup = session.formationTireWarmup == true
+  end
+  if result.start == "rolling" then
+    result.rollingRelease = session.rollingRelease or (result.formationSafetyCar == "grid" and "wet" or "line")
+    if not rollingReleases[result.rollingRelease] then return nil, "Choose a rolling release for " .. label .. "." end
   end
   if not gridOrders[result.grid] then return nil, "Choose a grid order for " .. label .. "." end
   if session.lapCount ~= nil and session.lapCount ~= "" and session.lapCount ~= 0 then
-    result.lapCount = number(session.lapCount, 1, 200, true)
-    if not result.lapCount then return nil, "Set the lap limit for " .. label .. " from 1 to 200, or leave it blank." end
+    result.lapCount = number(session.lapCount, 1, distance.maxLaps, true)
+    if not result.lapCount then return nil, "Set the lap limit for " .. label .. " from 1 to " .. distance.maxLaps .. "." end
+  end
+  if session.minDistanceKm ~= nil and session.minDistanceKm ~= "" then
+    result.minDistanceKm = number(session.minDistanceKm, 0.1, 2500)
+    if not result.minDistanceKm or result.lapCount then
+      return nil, "Set a minimum distance from 0.1 to 2,500 km or a fixed lap count for " .. label .. "."
+    end
+  end
+  if session.timeLimited ~= nil and type(session.timeLimited) ~= "boolean" then
+    return nil, "Choose whether to limit " .. label .. " by time."
+  end
+  if session.timeLimited == false then
+    if not result.minDistanceKm and not result.lapCount then return nil, "Choose a duration for " .. label .. "." end
+    result.timeLimited = false
   end
   if session.points ~= nil then
     result.points = normalizePoints(session.points)
@@ -202,8 +236,9 @@ local function normalizeSession(session, index, raceRules)
   result.driverChange = result.mandatoryService and session.driverChange == true
   result.pitWindowOpenSeconds, result.pitWindowCloseSeconds = 0, duration
   if result.mandatoryService then
-    local pitOpen = number(session.pitWindowOpenSeconds == nil and 0 or session.pitWindowOpenSeconds, 0, duration, true)
-    local pitClose = number(session.pitWindowCloseSeconds == nil and duration or session.pitWindowCloseSeconds, 1, duration, true)
+    local maximum = result.timeLimited == false and 86400 or duration
+    local pitOpen = number(session.pitWindowOpenSeconds == nil and 0 or session.pitWindowOpenSeconds, 0, maximum, true)
+    local pitClose = number(session.pitWindowCloseSeconds == nil and duration or session.pitWindowCloseSeconds, 1, maximum, true)
     if not pitOpen or not pitClose or pitClose <= pitOpen then
       return nil, "Set a pit window within the duration of " .. label .. ". The closing time must be after opening."
     end
@@ -253,9 +288,15 @@ function M.normalize(input)
     end
     local timedTrackId = identifier(round.timedTrackId)
     local raceTrackId = identifier(round.raceTrackId)
+    local gridLayoutId = identifier(round.gridLayoutId)
     if round.timedTrackId and round.timedTrackId ~= "" and not timedTrackId
-        or round.raceTrackId and round.raceTrackId ~= "" and not raceTrackId then
+        or round.raceTrackId and round.raceTrackId ~= "" and not raceTrackId
+        or round.gridLayoutId and round.gridLayoutId ~= "" and not gridLayoutId then
       return nil, "Choose valid session layouts for " .. roundName .. "."
+    end
+    local lapLengthKm = number(round.lapLengthKm, 0.05, 200)
+    if round.lapLengthKm ~= nil and round.lapLengthKm ~= "" and not lapLengthKm then
+      return nil, "Set the lap length from 0.05 to 200 km for " .. roundName .. "."
     end
     local weatherMode = round.weatherMode
     local climateId = round.climateId
@@ -274,6 +315,7 @@ function M.normalize(input)
       return nil, "Set the wind speed between 0 and 120 km/h for " .. roundName .. "."
     end
     rounds[index] = {name = roundName, trackId = trackId, date = roundDate, timedTrackId = timedTrackId, raceTrackId = raceTrackId,
+      gridLayoutId = gridLayoutId, lapLengthKm = lapLengthKm, resolvedLapLengthKm = number(round.resolvedLapLengthKm, 0.05, 200),
       weatherMode = weatherMode ~= "" and weatherMode or nil, climateId = climateId ~= "" and climateId or nil,
       temperatureC = temperatureC, windKph = windKph}
   end
@@ -302,6 +344,35 @@ function M.normalize(input)
     points = points, polePoints = polePoints, fastestLapPoints = fastestLapPoints,
     fastestLapTop = fastestLapTop, minimumFinishPercent = minimumFinishPercent, raceRules = raceRules,
     safetyCar = safetyCar}
+end
+
+function M.prepareRounds(definition, getLayout)
+  for _, round in ipairs(definition.rounds) do
+    local raceId = round.raceTrackId or round.trackId
+    local layout = getLayout(raceId)
+    if round.gridLayoutId then
+      local grid = getLayout(round.gridLayoutId)
+      if not grid or #(grid.gridSlots or {}) < #definition.roster then
+        return nil, "Record at least " .. #definition.roster .. " starting-grid slots for " .. round.name .. "."
+      end
+      if layout and layout.level ~= grid.level then
+        return nil, "Choose a starting grid on the same map as the race layout for " .. round.name .. "."
+      end
+    end
+    for _, session in ipairs(definition.sessions) do
+      if session.minDistanceKm then
+        if layout and layout.kind == "stage" then return nil, "Choose a circuit to use minimum distance at " .. round.name .. "." end
+        local length = round.lapLengthKm or (layout and layout.lapLengthKm) or (not layout and round.resolvedLapLengthKm)
+        local laps = distance.laps(session.minDistanceKm, length)
+        if not laps then return nil, "Enter the circuit lap length for " .. round.name .. "." end
+        if laps > distance.maxLaps then
+          return nil, round.name .. " · " .. session.label .. " would need " .. laps .. " laps. The limit is " .. distance.maxLaps .. "."
+        end
+        round.resolvedLapLengthKm = length
+      end
+    end
+  end
+  return true
 end
 
 function M.getPresets()

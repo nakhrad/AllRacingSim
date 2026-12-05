@@ -1,6 +1,7 @@
 local M = {}
 local climate = require("/lua/ge/extensions/allRacingSim/raceClimate")
 local tracks = require("/lua/ge/extensions/allRacingSim/creatorTracks")
+local distance = require("/lua/ge/extensions/allRacingSim/raceDistance")
 
 -- 2026 GT Sprint, chapter 5. Short format preserves the race's pit-window proportions.
 local formats = {
@@ -13,8 +14,8 @@ local schedule = {
   {id = "practice2", label = "Free Practice 2", kind = "practice", driver = 2},
   {id = "qualifying1", label = "Qualifying 1", kind = "qualifying", driver = 1},
   {id = "qualifying2", label = "Qualifying 2", kind = "qualifying", driver = 2},
-  {id = "race1", label = "Race 1", kind = "race", driver = 1, qualifying = 3},
-  {id = "race2", label = "Race 2", kind = "race", driver = 2, qualifying = 4}
+  {id = "race1", label = "Race 1", kind = "race", driver = 1, qualifying = 3, formationSafetyCar = "lead", rollingRelease = "gt"},
+  {id = "race2", label = "Race 2", kind = "race", driver = 2, qualifying = 4, formationSafetyCar = "lead", rollingRelease = "gt"}
 }
 
 local field = {
@@ -150,7 +151,13 @@ local function describe(weekend, index)
   if custom then spec.raceRules = copy(original.raceRules or custom.raceRules) end
   if spec.kind == "race" then
     spec.reliefDriver = driverFor(player, 3 - spec.driver)
-    spec.rollingStart = spec.start ~= "standing"
+    spec.start = spec.start or "rolling"
+    spec.rollingStart = spec.start == "rolling" or spec.start == "rollingApproach"
+    if spec.start == "standingFormation" or spec.start == "rolling" then
+      spec.formationSafetyCar = spec.formationSafetyCar or "standby"
+      spec.formationLaps = spec.formationLaps or 1
+    end
+    if spec.start == "rolling" then spec.rollingRelease = spec.rollingRelease or "line" end
     if format then
       spec.pitWindowOpenSeconds = format.pitOpen
       spec.pitWindowCloseSeconds = format.pitClose
@@ -163,8 +170,20 @@ local function describe(weekend, index)
     local round = custom.rounds[weekend.seasonRound]
     local override = spec.kind == "race" and round.raceTrackId or (spec.kind ~= "race" and round.timedTrackId)
     spec.trackId = override or round.trackId
+    if spec.kind == "race" then
+      spec.gridLayoutId = round.gridLayoutId
+      if spec.minDistanceKm then
+        spec.lapLengthKm = round.resolvedLapLengthKm or round.lapLengthKm
+        spec.lapCount = distance.laps(spec.minDistanceKm, spec.lapLengthKm)
+      end
+    end
   end
   local result = weekend.sessions[index]
+  if spec.formationSafetyCar == "grid" and (not spec.trackId or spec.trackId == "hirochi-short")
+      and spec.lapCount and spec.formationLaps > 1 then
+    spec.scheduledLapCount = spec.lapCount
+    spec.lapCount = result and result.lapCount or distance.afterSafetyCarFormation(spec.lapCount, spec.formationLaps)
+  end
   if result then
     spec.weather = copy(result.weather)
   else
@@ -381,16 +400,15 @@ local function mandatoryServicePenalty(spec, service)
   if not M.pitWindowIsOpen(spec, service.entrySeconds) then return "Mandatory service entered outside the pit window." end
 end
 
-local function latestWinnerTime(spec, outcome)
-  if positive(outcome.chequeredMs) then return outcome.chequeredMs end
-  local fastest = math.min(opponentPace(spec, 1), opponentPace(spec, 2), opponentPace(spec, 3))
-  local raceTime = spec.lapCount and spec.lapCount * fastest or spec.durationSeconds * 1000
+function M.estimateRaceFinishMs(spec, fastest)
+  fastest = fastest or math.min(opponentPace(spec, 1), opponentPace(spec, 2), opponentPace(spec, 3))
+  local raceTime = math.min(spec.lapCount and spec.lapCount * fastest or math.huge, distance.timeLimitMs(spec))
   return math.ceil(raceTime / fastest) * fastest
 end
 
 local function raceRows(spec, outcome, eligible, custom)
   local rows, pointsScale = {}, spec.points or (custom and custom.points or racePoints)
-  local finish = latestWinnerTime(spec, outcome)
+  local finish = positive(outcome.chequeredMs) and outcome.chequeredMs or M.estimateRaceFinishMs(spec)
   for index, entry in ipairs(custom and custom.roster or field) do
     local row = makeRow(entry, spec.driver)
     local input = row.isPlayer and outcome or (outcome.opponents or {})[entry.id]
@@ -409,7 +427,7 @@ local function raceRows(spec, outcome, eligible, custom)
       end
     else
       local pace = opponentPace(spec, index - 1)
-      row.completedLaps = math.ceil(finish / pace)
+      row.completedLaps = math.min(spec.lapCount or math.huge, math.ceil(finish / pace))
       row.elapsedMs = row.completedLaps * pace
       row.bestLapMs = pace - 1750
       row.status = "CLASSIFIED"
@@ -494,6 +512,9 @@ end
 function M.resolve(weekend, outcome)
   local spec = M.getCurrent(weekend)
   if not spec then return nil, "There is no open weekend session." end
+  if not distance.validTarget(spec) then
+    return nil, "The race distance needs a valid lap count."
+  end
   if type(outcome) ~= "table" or (outcome.status ~= "finished" and outcome.status ~= "retired" and outcome.status ~= "skipped")
       or (outcome.sessionId and outcome.sessionId ~= spec.id) then return nil, "The result does not match the current session." end
   if outcome.opponents ~= nil then
@@ -515,11 +536,16 @@ function M.resolve(weekend, outcome)
   end
   local nextWeekend = copy(weekend)
   local player = playerRow(rows)
+  local scoredLapTarget = positive(outcome.lapCount) and whole(outcome.lapCount) and outcome.lapCount or spec.lapCount
   local weather = spec.weather
   if weather then weather.application = copy(outcome.weatherApplication) end
   nextWeekend.sessions[weekend.sessionIndex] = {id = spec.id, label = spec.label, kind = spec.kind,
     status = outcome.status, classification = rows, player = player, reason = outcome.reason,
-    simulated = outcome.status ~= "finished" or outcome.wasSimulated == true, minimumLaps = threshold, weather = weather}
+    simulated = outcome.status ~= "finished" or outcome.wasSimulated == true, minimumLaps = threshold, weather = weather,
+    start = spec.start, lapCount = scoredLapTarget, minDistanceKm = spec.minDistanceKm, lapLengthKm = spec.lapLengthKm,
+    formationSafetyCar = spec.formationSafetyCar, formationTireWarmup = spec.formationTireWarmup,
+    formationLaps = spec.formationLaps, rollingRelease = spec.rollingRelease, scheduledLapCount = spec.scheduledLapCount,
+    timeLimited = spec.timeLimited, durationSeconds = spec.kind == "race" and spec.durationSeconds or nil}
   nextWeekend.sessionIndex = weekend.sessionIndex + 1
   return nextWeekend
 end
