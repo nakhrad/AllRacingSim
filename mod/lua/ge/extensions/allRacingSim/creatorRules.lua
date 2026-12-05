@@ -10,82 +10,26 @@ local defaultRoster = {
   {team = "Alder Racing", driver1 = "Leon Sato", driver2 = "Amal Reyes", carNumber = 52},
   {team = "Mason Competition", driver1 = "Tomas Ivers", driver2 = "Sasha Ren", carNumber = 74}
 }
-local circuitPoints = {25, 18, 15, 12, 10, 8, 6, 4, 2, 1}
-local stockPoints = {55}
-for position = 2, 40 do stockPoints[position] = math.max(1, 37 - position) end
-
-local presets = {
-  {
-    id = "gt", label = "GT Sprint", name = "GT Sprint Cup",
-    summary = "Two short races with separate qualifying sessions, a pit window, and driver changes.",
-    source = "https://europeregs.sporting.gt-world-challenge.com/assets/2026GTWCSportingRegulations.pdf#page=108",
-    unsupported = {"Driver-rating cups, split pit windows, and tire allocations."},
-    points = {16.5, 12, 9.5, 7.5, 6, 4.5, 3, 2, 1, 0.5}, polePoints = 1, minimumFinishPercent = 70,
-    sessions = {
-      {kind = "practice", label = "Free Practice 1", durationSeconds = 480},
-      {kind = "practice", label = "Free Practice 2", durationSeconds = 480, driver = 2},
-      {kind = "qualifying", label = "Qualifying 1", durationSeconds = 300},
-      {kind = "race", label = "Race 1", durationSeconds = 1080, mandatoryService = true, driverChange = true,
-        pitWindowOpenSeconds = 450, pitWindowCloseSeconds = 630, formationSafetyCar = "lead", rollingRelease = "gt"},
-      {kind = "qualifying", label = "Qualifying 2", durationSeconds = 300, driver = 2},
-      {kind = "race", label = "Race 2", durationSeconds = 1080, driver = 2, mandatoryService = true, driverChange = true,
-        pitWindowOpenSeconds = 450, pitWindowCloseSeconds = 630, formationSafetyCar = "lead", rollingRelease = "gt"}
-    }
-  },
-  {
-    id = "formula", label = "Open-Wheel Grand Prix", name = "Open-Wheel Grand Prix",
-    summary = "Three practice sessions, timed qualifying, and a standing-start race using Grand Prix finish points.",
-    source = "https://api.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_a_general_provisions_-_iss_02_-_2026-02-27.pdf#page=10",
-    unsupported = {"Knockout qualifying, tire compounds, and reduced points for shortened races."},
-    points = circuitPoints, minimumFinishPercent = 90,
-    sessions = {
-      {kind = "practice", label = "Free Practice 1", durationSeconds = 600},
-      {kind = "practice", label = "Free Practice 2", durationSeconds = 600},
-      {kind = "practice", label = "Free Practice 3", durationSeconds = 600},
-      {kind = "qualifying", label = "Qualifying", durationSeconds = 600},
-      {kind = "race", label = "Grand Prix", durationSeconds = 7200, lapCount = 25,
-        start = "standingFormation", formationSafetyCar = "standby"}
-    }
-  },
-  {
-    id = "stock", label = "Stock Car Cup", name = "Stock Car Cup",
-    summary = "A rolling-start race with 55 points for a win and a 40-position finish points table.",
-    source = "https://www.nascar.com/news-media/2026/01/12/nascar-returns-to-chase-championship-format-for-2026/",
-    unsupported = {"Stage scoring, overtime restarts, postseason reseeding, and points for retirees."},
-    points = stockPoints, minimumFinishPercent = 0,
-    sessions = {
-      {kind = "practice", label = "Practice", durationSeconds = 600},
-      {kind = "qualifying", label = "Qualifying", durationSeconds = 300},
-      {kind = "race", label = "Cup Race", durationSeconds = 5400, lapCount = 40}
-    }
-  },
-  {
-    id = "endurance", label = "Endurance Cup", name = "Endurance Cup",
-    summary = "A one-hour race using the six-hour format's finish points and a pole bonus.",
-    source = "https://api.fia.com/system/files/documents/2026_fia_world_endurance_championship_sporting_regulations_mu_v1.2wmsc.pdf#page=58",
-    unsupported = {"Multiclass classification, fuel limits, stint limits, and the full qualifying format."},
-    points = circuitPoints, polePoints = 1, minimumFinishPercent = 70,
-    sessions = {
-      {kind = "practice", label = "Free Practice", durationSeconds = 900},
-      {kind = "qualifying", label = "Qualifying", durationSeconds = 720},
-      {kind = "race", label = "Endurance Race", durationSeconds = 3600, formationSafetyCar = "lead", rollingRelease = "endurance"}
-    }
-  },
-  {
-    id = "rally", label = "Rally Sprint", name = "Rally Sprint Cup",
-    summary = "A shakedown and standing-start circuit sprint using the rally overall points table.",
-    source = "https://api.fia.com/system/files/documents/wrc_2026_sr_version_13_january_2026.pdf",
-    unsupported = {"Staggered special stages, combined stage times, service parks, and stage bonus points."},
-    points = {25, 17, 15, 12, 10, 8, 6, 4, 2, 1}, minimumFinishPercent = 0,
-    sessions = {
-      {kind = "practice", label = "Shakedown", durationSeconds = 480},
-      {kind = "race", label = "Circuit Sprint", durationSeconds = 600, lapCount = 1, start = "standing"}
-    }
-  }
+local presetModules = {
+  require("/lua/ge/extensions/allRacingSim/seriesCircuitPresets"),
+  require("/lua/ge/extensions/allRacingSim/seriesFormulaStockPresets"),
+  require("/lua/ge/extensions/allRacingSim/seriesStagePresets")
 }
-
-local presetIds = {custom = true}
-for _, preset in ipairs(presets) do presetIds[preset.id] = true end
+local presets, presetIds = {}, {custom = true}
+local allPresets = {}
+for _, group in ipairs(presetModules) do
+  for _, preset in ipairs(group) do allPresets[preset.id] = preset end
+end
+for _, id in ipairs({"gt", "formula", "stock", "endurance", "rally"}) do
+  presets[#presets + 1], presetIds[id] = allPresets[id], true
+end
+for _, group in ipairs(presetModules) do
+  for _, preset in ipairs(group) do
+    if not presetIds[preset.id] then
+      presets[#presets + 1], presetIds[preset.id] = preset, true
+    end
+  end
+end
 local weatherModes = {auto = true, clear = true, cloudy = true, rain = true, snow = true}
 
 local function asText(value, maximum)
@@ -157,7 +101,7 @@ local function normalizeSafetyCar(raw)
   return {model = model, config = config}
 end
 
-local gridOrders = {qualifying = true, reverseQualifying = true, roster = true, reversePrevious = true}
+local gridOrders = {qualifying = true, reverseQualifying = true, roster = true, previous = true, reversePrevious = true}
 local startProcedures = {standing = true, standingFormation = true, rollingApproach = true, rolling = true}
 local formationSafetyModes = {standby = true, lead = true, scout = true, grid = true}
 local rollingReleases = {line = true, gt = true, endurance = true, wet = true}
@@ -175,6 +119,10 @@ local function normalizeSession(session, index, raceRules)
   if not driver then return nil, "Choose Driver 1 or Driver 2 for " .. label .. "." end
 
   local result = {id = "session" .. index, label = label, kind = kind, durationSeconds = duration, driver = driver}
+  if session.stagePoints == true then
+    if kind ~= "qualifying" then return nil, "Use a timed session for " .. label .. "." end
+    result.stagePoints = true
+  end
   if session.raceRules ~= nil then
     local rules, err = sporting.normalize(session.raceRules, raceRules)
     if not rules then return nil, label .. " · " .. err end
@@ -226,6 +174,11 @@ local function normalizeSession(session, index, raceRules)
   if session.timeLimited == false then
     if not result.minDistanceKm and not result.lapCount then return nil, "Choose a duration for " .. label .. "." end
     result.timeLimited = false
+  end
+  if session.lapsAfterTimeLimit ~= nil then
+    local extra = number(session.lapsAfterTimeLimit, 0, 5, true)
+    if not extra then return nil, "Choose 0 to 5 laps after the time limit for " .. label .. "." end
+    if extra > 0 and result.timeLimited ~= false then result.lapsAfterTimeLimit = extra end
   end
   if session.points ~= nil then
     result.points = normalizePoints(session.points)
@@ -314,10 +267,31 @@ function M.normalize(input)
     if round.windKph ~= nil and round.windKph ~= "" and windKph == nil then
       return nil, "Set the wind speed between 0 and 120 km/h for " .. roundName .. "."
     end
+    local stageTrackIds = {}
+    if type(round.stageTrackIds) == "table" then
+      for stage, value in pairs(round.stageTrackIds) do
+        if type(stage) == "string" and stage:match("^session%d+$") and value ~= "" then
+          local layoutId = identifier(value)
+          if not layoutId then return nil, "Choose a valid stage layout for " .. roundName .. "." end
+          stageTrackIds[stage] = layoutId
+        end
+      end
+    end
+    local stageDistancesKm = {}
+    if type(round.stageDistancesKm) == "table" then
+      for stage, value in pairs(round.stageDistancesKm) do
+        if type(stage) == "string" and stage:match("^session%d+$") and value ~= "" then
+          local length = number(value, 0.05, 1500)
+          if not length then return nil, "Set a stage length from 0.05 to 1,500 km for " .. roundName .. "." end
+          stageDistancesKm[stage] = length
+        end
+      end
+    end
     rounds[index] = {name = roundName, trackId = trackId, date = roundDate, timedTrackId = timedTrackId, raceTrackId = raceTrackId,
       gridLayoutId = gridLayoutId, lapLengthKm = lapLengthKm, resolvedLapLengthKm = number(round.resolvedLapLengthKm, 0.05, 200),
       weatherMode = weatherMode ~= "" and weatherMode or nil, climateId = climateId ~= "" and climateId or nil,
-      temperatureC = temperatureC, windKph = windKph}
+      temperatureC = temperatureC, windKph = windKph, stageTrackIds = next(stageTrackIds) and stageTrackIds or nil,
+      stageDistancesKm = next(stageDistancesKm) and stageDistancesKm or nil}
   end
 
   local seenNumbers = {}
@@ -360,6 +334,13 @@ function M.prepareRounds(definition, getLayout)
       end
     end
     for _, session in ipairs(definition.sessions) do
+      if session.stagePoints then
+        local stageId = (round.stageTrackIds or {})[session.id] or round.timedTrackId or round.trackId
+        local stage = getLayout(stageId)
+        if not stage or stage.kind ~= "stage" or stage.missionType == "aiRace" then
+          return nil, "Choose a point-to-point layout for " .. round.name .. " · " .. session.label .. "."
+        end
+      end
       if session.minDistanceKm then
         if layout and layout.kind == "stage" then return nil, "Choose a circuit to use minimum distance at " .. round.name .. "." end
         local length = round.lapLengthKm or (layout and layout.lapLengthKm) or (not layout and round.resolvedLapLengthKm)
@@ -376,19 +357,22 @@ function M.prepareRounds(definition, getLayout)
 end
 
 function M.getPresets()
-  local roster = {}
-  for index, entry in ipairs(defaultRoster) do
-    roster[index] = {team = entry.team, driver1 = entry.driver1, driver2 = entry.driver2, carNumber = entry.carNumber,
-      model = "scintilla", config = "vehicles/scintilla/race.pc"}
-  end
   local catalog = {}
   for index, preset in ipairs(presets) do
+    local rounds, roster = {}, {}
+    for round = 1, preset.roundCount do
+      rounds[round] = {name = "Round " .. round, trackId = "hirochi-short"}
+    end
+    for position, entry in ipairs(defaultRoster) do
+      roster[position] = {team = entry.team, driver1 = entry.driver1, driver2 = entry.driver2, carNumber = entry.carNumber,
+        model = preset.model or "scintilla", config = preset.config or "vehicles/scintilla/race.pc"}
+    end
     catalog[index] = {id = preset.id, label = preset.label, summary = preset.summary,
-      source = preset.source, unsupported = {unpack(preset.unsupported)},
-      defaults = M.normalize({name = preset.name, kind = "event", preset = preset.id,
-        rounds = {{name = preset.name, trackId = "hirochi-short"}}, roster = roster,
+      family = preset.family, tier = preset.tier, source = preset.source, unsupported = {unpack(preset.unsupported)},
+      defaults = M.normalize({name = preset.name, kind = "tournament", preset = preset.id,
+        rounds = rounds, roster = roster, raceRules = preset.raceRules,
         sessions = preset.sessions, points = preset.points, polePoints = preset.polePoints,
-        minimumFinishPercent = preset.minimumFinishPercent})}
+        fastestLapPoints = preset.fastestLapPoints, minimumFinishPercent = preset.minimumFinishPercent})}
   end
   return catalog
 end

@@ -84,14 +84,15 @@ local function recordFormationPenalty(s, id, code, label, detail)
 end
 
 local function recordTrackLimit(s, id, event, revision)
+  local cut = event.gain ~= nil
+  local cutSeconds = s.trackRules.cornerCutSeconds or 5
   if revision then
     local incident = event.penalty
     if incident then
       incident.code, incident.label, incident.detail = "CORNER_CUT", "Corner cutting", event.detail
-      local seconds = s.trackRules.cornerCutSeconds or 5
-      incident.outcome, incident.seconds = seconds > 0 and "time_penalty" or "warning", seconds
+      incident.outcome, incident.seconds = cutSeconds > 0 and "time_penalty" or "warning", cutSeconds
       if id == s.playerId then
-        message(seconds > 0 and string.format("Corner cutting | %d-second time penalty.", seconds)
+        message(cutSeconds > 0 and string.format("Corner cutting | %d-second time penalty.", cutSeconds)
           or "Corner cutting | Lap time invalidated.")
       end
     end
@@ -118,15 +119,23 @@ local function recordTrackLimit(s, id, event, revision)
   local offences = (s.trackOffences[id] or 0) + 1
   s.trackOffences[id] = offences
   local warningRate = s.trackRules.warningsPerPenalty or 3
-  local seconds = warningRate > 0 and offences % warningRate == 0 and (s.trackRules.timePenaltySeconds or 5) or 0
-  local label = seconds > 0 and "Repeated track limits" or "Track-limits warning"
-  local incident = recordPenalty(s, "TRACK_LIMITS", label, seconds * 1000,
+  local seconds = cut and cutSeconds
+    or (warningRate > 0 and offences % warningRate == 0 and (s.trackRules.timePenaltySeconds or 5) or 0)
+  local label = cut and "Corner cutting" or (seconds > 0 and "Repeated track limits" or "Track-limits warning")
+  local incident = recordPenalty(s, cut and "CORNER_CUT" or "TRACK_LIMITS", label, seconds * 1000,
     seconds > 0 and "time_penalty" or "warning", event.detail, id)
   incident.lap = lapNumber
   event.penalty = incident
   if id == s.playerId then
     message(label .. (seconds > 0 and string.format(" | %d-second time penalty.", seconds) or " | Lap time invalidated."))
   end
+end
+
+local function limitsExempt(s, id)
+  if s.control.mode == "red" or s.finishers[id] or s.retired[id] or not s.formationCrossed[id] then return true end
+  if id == s.playerId then return s.inPit or s.recoveringPlayer end
+  local pit = raceAiPit.getCar(s.aiPit, id)
+  return pit and pit.inPit
 end
 
 local function drawPitLine(gate)
@@ -191,6 +200,9 @@ local function finishLap(s, race, id, endTime)
   local raceTime = elapsed(s, endTime)
   local scored = not formationLap and s.startAt and s.control.mode ~= "red"
     and (not s.checkeredAt or endTime <= s.checkeredAt + finishWindowSeconds)
+  if scored and s.trackLimits and not limitsExempt(s, id) then
+    trackLimits.sampleAtLine(s.trackLimits, id, s.reportTrackLimit)
+  end
   local pole = s.initialOrder[1]
   if not s.startAt and not s.formationGridHeld then
     s.formationCompleted[id] = (s.formationCompleted[id] or 0) + 1
@@ -203,9 +215,13 @@ local function finishLap(s, race, id, endTime)
     s.formationCrossed = {[id] = true}
     goGreen(s, endTime)
   end
-  if scored and isLeader(s, id) then raceControl.onLeaderLine(s.control) end
+  local leaderCrossing = scored and isLeader(s, id)
+  if leaderCrossing then raceControl.onLeaderLine(s.control) end
   local reachedDistance = s.lapCount and #s.laps[id] + 1 >= s.lapCount
-  if scored and not s.checkeredAt and (reachedDistance or s.timeLimited and raceTime >= s.durationSeconds) and isLeader(s, id) then
+  if leaderCrossing and s.timeLimited and raceTime >= s.durationSeconds and not s.timeFlagLap then
+    s.timeFlagLap = #s.laps[id] + 1 + s.lapsAfterTimeLimit
+  end
+  if leaderCrossing and not s.checkeredAt and (reachedDistance or s.timeFlagLap and #s.laps[id] + 1 >= s.timeFlagLap) then
     s.checkeredAt = endTime
     s.checkeredSeconds = raceTime
     for _, otherId in ipairs(race.vehIds) do
@@ -355,6 +371,7 @@ function M.start(race, player, options)
     wasRolling = race.path.config.rollingStart,
     durationSeconds = options.durationSeconds or 3600,
     timeLimited = options.timeLimited ~= false,
+    lapsAfterTimeLimit = options.lapsAfterTimeLimit or 0,
     lapCount = openRoute and 1 or options.lapCount,
     generic = options.generic == true,
     startProcedure = procedure,
@@ -398,6 +415,7 @@ function M.start(race, player, options)
     returnTeams = {}
   }
   session = s
+  s.reportTrackLimit = function(id, _, event, revision) recordTrackLimit(s, id, event, revision) end
   s.control = raceControl.new(race, playerId, message, function(id, code, label, penalty, detail)
     recordPenalty(s, code, label, penalty, "time_penalty", detail, id)
     if id == s.playerId then message(string.format("%s | %d-second time penalty.", label, penalty / 1000)) end
@@ -1063,6 +1081,7 @@ end
 function M.update(dt, recoveringPlayer)
   local s = session
   if not s or s.finishStatus or not dt or dt <= 0 then return end
+  s.recoveringPlayer = recoveringPlayer
   local player = getObjectByID(s.playerId)
   if not s.checkeredAt and (not player or not s.race.states[s.playerId].active) then
     local reason = player and "The race vehicle retired." or "The race vehicle is unavailable."
@@ -1148,14 +1167,7 @@ function M.update(dt, recoveringPlayer)
     if not red or s.inPit and not s.entryUnderRed then practice.update(dt) end
     updatePit(s, player, dt)
   end
-  trackLimits.update(s.trackLimits, dt, function(id)
-    if red or s.finishers[id] or s.retired[id] or not s.formationCrossed[id] then return true end
-    if id == s.playerId then return s.inPit end
-    local pit = raceAiPit.getCar(s.aiPit, id)
-    return pit and pit.inPit
-  end, function(id, _, event, revision)
-    recordTrackLimit(s, id, event, revision)
-  end)
+  trackLimits.update(s.trackLimits, dt, function(id) return limitsExempt(s, id) end, s.reportTrackLimit)
   if s.checkeredAt then updateReturn(s, player, dt, recoveringPlayer) end
 end
 
@@ -1349,6 +1361,7 @@ function M.getState()
     remainingSeconds = s.timeLimited and math.max(0, s.durationSeconds - raceElapsed) or nil,
     bestLapMs = best and math.floor(best * 1000 + 0.5) or nil,
     completedLaps = #s.laps[s.playerId],
+    trackLimitsUnavailable = s.trackRules.enabled ~= false and not s.trackLimits,
     formationLap = not s.startAt and s.formationLaps > 1
       and math.min(s.formationLaps, (s.formationCompleted[s.playerId] or 0) + 1) or nil,
     formationLaps = not s.startAt and s.formationLaps > 1 and s.formationLaps or nil,

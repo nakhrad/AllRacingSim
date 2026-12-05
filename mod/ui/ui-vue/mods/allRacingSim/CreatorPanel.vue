@@ -77,6 +77,11 @@
           </div>
           <div class="ars-creator-fields">
             <div class="ars-creator-field">
+              <span>Discipline</span>
+              <BngDropdown :model-value="presetFamily" :items="presetFamilies" :disabled="busy"
+                aria-label="Discipline" @update:model-value="changePresetFamily" />
+            </div>
+            <div class="ars-creator-field">
               <span>Rules preset</span>
               <BngDropdown :model-value="presetId" :items="presetChoices" :disabled="busy"
                 aria-label="Rules preset" @update:model-value="loadPreset" />
@@ -113,6 +118,15 @@
                 <BngDropdown v-model="round.timedTrackId" :items="withCurrentChoice(timedChoices, round.timedTrackId)"
                   show-search aria-label="Practice and qualifying layout" />
               </div>
+              <template v-for="stage in stageSessions" :key="stage.key">
+                <div class="ars-creator-field">
+                  <span>{{ stage.label }} route</span>
+                  <BngDropdown v-model="round.stageTrackIds[stage.key]" :items="stageChoices" show-search
+                    :aria-label="stage.label + ' route'" />
+                </div>
+                <BngInput v-model="round.stageDistancesKm[stage.key]" :label="stage.label + ' length (km)'"
+                  type="number" :min="0.05" :max="1500" :show-external-button="false" />
+              </template>
               <div v-if="hasRaces" class="ars-creator-field">
                 <span>Race layout</span>
                 <BngDropdown v-model="round.raceTrackId" :items="withCurrentChoice(raceChoices, round.raceTrackId)"
@@ -202,8 +216,11 @@
                 <span>Type</span>
                 <BngDropdown v-model="session.kind" :items="sessionKinds" aria-label="Session type" />
               </div>
-              <BngInput v-if="session.kind !== 'race'" v-model="session.durationSeconds" label="Duration (seconds)"
+              <BngInput v-if="session.kind !== 'race'" v-model="session.durationSeconds"
+                :label="session.stagePoints ? 'Stage time limit (seconds)' : 'Duration (seconds)'"
                 type="number" :min="1" :max="86400" required :show-external-button="false" />
+              <BngSwitch v-if="session.kind === 'qualifying'" :model-value="session.stagePoints === true"
+                label="Count toward stage total" @update:model-value="session.stagePoints = $event" />
               <div class="ars-creator-field">
                 <span>Starting driver</span>
                 <BngDropdown v-model="session.driver" :items="driverChoices" aria-label="Starting driver" />
@@ -224,6 +241,8 @@
                   :model-value="durationMinutes(session)" :label="session.distanceMode === 'time' ? 'Race duration (minutes)' : 'Time limit (minutes)'"
                   type="number" :min="0.01" :max="1440" required :show-external-button="false"
                   @update:model-value="session.durationSeconds = $event == null || $event === '' ? undefined : Math.round(Number($event) * 60)" />
+                <BngInput v-if="session.timeLimited !== false" v-model="session.lapsAfterTimeLimit" label="Extra laps after time expires"
+                  type="number" :min="0" :max="5" placeholder="0" :show-external-button="false" />
                 <p v-if="session.distanceMode === 'distance'" class="ars-creator-note ars-creator-wide">
                   The lap count is the first whole number of laps that takes the race beyond this distance.
                 </p>
@@ -328,7 +347,7 @@
         <div class="ars-creator-actions">
           <BngButton :disabled="busy || !canManage" @click="saveEvent('save')">{{ draft.id ? 'Save changes' : 'Save event' }}</BngButton>
           <BngButton accent="outlined" :disabled="busy || !canManage" @click="saveEvent('addSeries')">Add to shared calendar</BngButton>
-          <BngButton accent="outlined" @click="loadPreset(presetId)">Reset race rules to preset</BngButton>
+          <BngButton accent="outlined" @click="loadPreset(presetId, true)">Reset race rules to preset</BngButton>
           <p v-if="formError" class="ars-creator-error" role="status">{{ formError }}</p>
         </div>
       </div>
@@ -378,6 +397,7 @@ const gridChoices = [
   { value: "reverseQualifying", label: "Reverse qualifying order" },
   { value: "roster", label: "Entry order" },
   { value: "reversePrevious", label: "Reverse previous race" },
+  { value: "previous", label: "Previous race result" },
 ]
 const fastestLapChoices = [
   { value: 0, label: "Any classified finisher" },
@@ -406,8 +426,17 @@ const standRows = computed(() => props.creator.standings)
 const standings = computed(() => list(standRows.value?.teams ?? standRows.value))
 const calendar = computed(() => list(props.creator.rounds))
 const layouts = computed(() => list(props.creator.tracks?.layouts))
-const presetChoices = computed(() => presets.value.map(preset => ({ value: preset.id, label: preset.label })))
 const activePreset = computed(() => presets.value.find(item => item.id === presetId.value))
+const presetFamily = computed(() => activePreset.value?.family ?? "gt")
+const presetFamilies = [
+  {value: "karting", label: "Karting"}, {value: "gt", label: "GT"}, {value: "endurance", label: "Endurance"},
+  {value: "formula", label: "Formula"}, {value: "stock", label: "Stock car"}, {value: "rally", label: "Rally"},
+  {value: "raid", label: "Rally raid"},
+]
+function presetsFor(family) {
+  return presets.value.filter(item => item.family === family).sort((a, b) => b.tier - a.tier)
+}
+const presetChoices = computed(() => presetsFor(presetFamily.value).map(preset => ({ value: preset.id, label: preset.label })))
 const presetScope = computed(() => {
   const scope = activePreset.value?.unsupported
   return Array.isArray(scope) ? scope.join(" ") : (typeof scope === "string" ? scope : "")
@@ -432,6 +461,9 @@ const raceLayouts = computed(() => layouts.value.filter(track => track.playable 
   && (track.source === "stock" || track.missionType === "aiRace")))
 const layoutChoices = computed(() => layouts.value.filter(track => track.playable !== false).map(layoutChoice))
 const timedChoices = computed(() => [defaultLayoutChoice, ...timedLayouts.value.map(layoutChoice)])
+const stageChoices = computed(() => [defaultLayoutChoice, ...timedLayouts.value.filter(track => track.kind === "stage").map(layoutChoice)])
+const stageSessions = computed(() => (draft.value?.sessions ?? []).flatMap((session, index) =>
+  session.kind === "qualifying" && session.stagePoints ? [{ key: `session${index + 1}`, label: session.label }] : []))
 const raceChoices = computed(() => [defaultLayoutChoice, ...raceLayouts.value.map(layoutChoice)])
 const climateChoices = computed(() => [
   automaticClimate,
@@ -475,11 +507,15 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value))
 }
 
-function loadPreset(id) {
+function changePresetFamily(family) {
+  loadPreset(presetsFor(family)[0]?.id)
+}
+
+function loadPreset(id, preserveDraft = false) {
   const preset = presets.value.find(item => item.id === id)
   if (!preset?.defaults) return
   const current = draft.value
-  if (!current) {
+  if (!current || (!current.id && !preserveDraft)) {
     applyDefinition(preset.defaults)
     return
   }
@@ -499,6 +535,8 @@ function applyDefinition(definition, edits = {}) {
   next.raceRules ??= clone(props.creator.ruleDefaults || {})
   if (!next.safetyCar && props.creator.defaultSafetyCar) next.safetyCar = clone(props.creator.defaultSafetyCar)
   for (const round of next.rounds) {
+    round.stageTrackIds ??= {}
+    round.stageDistancesKm ??= {}
     round.timedTrackId ??= ""
     round.raceTrackId ??= ""
     round.gridLayoutId ??= ""
@@ -618,6 +656,8 @@ function addRound() {
     name: `Round ${draft.value.rounds.length + 1}`,
     trackId: venue?.trackId ?? "hirochi-short", timedTrackId: venue?.timedTrackId ?? "", raceTrackId: venue?.raceTrackId ?? "",
     gridLayoutId: venue?.gridLayoutId ?? "", lapLengthKm: venue?.lapLengthKm,
+    stageTrackIds: { ...venue?.stageTrackIds },
+    stageDistancesKm: { ...venue?.stageDistancesKm },
     weatherMode: "auto", climateId: venue?.climateId ?? "auto",
   })
 }
@@ -721,6 +761,11 @@ function saveEvent(action) {
       temperatureC: optionalWholeNumber(round.temperatureC, `${round.name} air temperature`, -60, 60),
       windKph: optionalWholeNumber(round.windKph, `${round.name} wind speed`, 0, 120),
       lapLengthKm: optionalDecimalNumber(round.lapLengthKm, `${round.name} lap length`, 0.05, 200),
+      stageTrackIds: Object.fromEntries(stageSessions.value.filter(stage => round.stageTrackIds[stage.key])
+        .map(stage => [stage.key, round.stageTrackIds[stage.key]])),
+      stageDistancesKm: Object.fromEntries(stageSessions.value.map(stage => [stage.key,
+        optionalDecimalNumber(round.stageDistancesKm[stage.key], `${stage.label} length`, 0.05, 1500)])
+        .filter(([, value]) => value !== undefined)),
       resolvedLapLengthKm: undefined,
     }))
     event.roster = event.roster.map(entry => ({ ...entry, driver2: entry.driver2 || entry.driver1 }))
@@ -733,6 +778,8 @@ function saveEvent(action) {
         if (distanceMode === "laps" && session.lapCount == null) throw new Error(`Enter the lap count for ${session.label}.`)
         if (distanceMode === "distance" && session.minDistanceKm == null) throw new Error(`Enter the minimum distance for ${session.label}.`)
         session.timeLimited = distanceMode === "time" || session.timeLimited !== false
+        session.lapsAfterTimeLimit = session.timeLimited
+          ? optionalWholeNumber(session.lapsAfterTimeLimit, `${session.label} extra laps`, 0, 5) : undefined
         session.formationSafetyCar = start.formationLap ? formationSafetyCarProcedure(session.formationSafetyCar).value : undefined
         session.formationLaps = start.formationLap ? optionalWholeNumber(session.formationLaps, `${session.label} formation laps`, 1, 5) ?? 1 : undefined
         session.formationTireWarmup = start.formationLap ? session.formationTireWarmup === true : undefined
@@ -750,7 +797,7 @@ function saveEvent(action) {
         return session
       }
       return { label: session.label, kind: session.kind, driver: session.driver, durationSeconds: session.durationSeconds,
-        raceRules: session.raceRules }
+        raceRules: session.raceRules, stagePoints: session.kind === "qualifying" && session.stagePoints === true }
     })
     formError.value = ""
     emit("action", action, event)

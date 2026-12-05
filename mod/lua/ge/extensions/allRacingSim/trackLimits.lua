@@ -1,11 +1,10 @@
 local M = {}
 
-local raceAiPit = require("/lua/ge/extensions/allRacingSim/raceAiPit")
-local sampleInterval = 0.1
-local roadTolerance = 0.65
-local minimumExcursionSeconds = 0.24
-local minimumExcursionDistance = 4
-local minimumShortcutGain = 7
+local sampleInterval = 0.05
+local roadTolerance = 0.25
+local minimumExcursionSeconds = 0.15
+local minimumExcursionDistance = 2
+local minimumShortcutGain = 4
 
 local function buildSegments(points)
   local segments, length = {}, 0
@@ -15,9 +14,12 @@ local function buildSegments(points)
     local squared = dx * dx + dy * dy
     if squared > 0.01 then
       local distance = math.sqrt(squared)
+      local width = math.max(a.width, b.width)
       segments[#segments + 1] = {
         a = a.pos, dx = dx, dy = dy, dz = b.pos.z - a.pos.z,
         width = a.width, widthChange = b.width - a.width,
+        minX = math.min(a.pos.x, b.pos.x) - width, maxX = math.max(a.pos.x, b.pos.x) + width,
+        minY = math.min(a.pos.y, b.pos.y) - width, maxY = math.max(a.pos.y, b.pos.y) + width,
         length = distance, squared = squared, offset = length
       }
       length = length + distance
@@ -26,26 +28,26 @@ local function buildSegments(points)
   return segments, length
 end
 
-local function project(segments, position, checkBoundary)
-  local best, bestProgress = math.huge, nil
+local function closestPoint(segment, position)
+  local dx, dy = position.x - segment.a.x, position.y - segment.a.y
+  local fraction = math.max(0, math.min(1, (dx * segment.dx + dy * segment.dy) / segment.squared))
+  local sideX, sideY = dx - fraction * segment.dx, dy - fraction * segment.dy
+  local height = position.z - segment.a.z - fraction * segment.dz
+  return fraction, sideX * sideX + sideY * sideY, height
+end
+
+local function projectProgress(segments, position, directionX, directionY)
+  local best, progress = math.huge, nil
   for _, segment in ipairs(segments) do
-    local dx, dy = position.x - segment.a.x, position.y - segment.a.y
-    local fraction = math.max(0, math.min(1, (dx * segment.dx + dy * segment.dy) / segment.squared))
-    local sideX, sideY = dx - fraction * segment.dx, dy - fraction * segment.dy
-    local dz = position.z - segment.a.z - fraction * segment.dz
-    local squared = sideX * sideX + sideY * sideY
-    if checkBoundary then
-      local width = segment.width + fraction * segment.widthChange
-      if math.abs(dz) < 3 and squared <= width * width then return true end
-    else
-      squared = squared + dz * dz
-      if squared < best then
-        best = squared
-        bestProgress = segment.offset + fraction * segment.length
-      end
+    local fraction, squared, height = closestPoint(segment, position)
+    local alignment = directionX and (directionX * segment.dx + directionY * segment.dy) / segment.length or 1
+    local score = squared + height * height + 9 * (1 - alignment)
+    if score < best then
+      best = score
+      progress = segment.offset + fraction * segment.length
     end
   end
-  return bestProgress
+  return progress
 end
 
 local function canonicalPoints(race, nodes)
@@ -53,78 +55,90 @@ local function canonicalPoints(race, nodes)
   for _, item in ipairs(race.aiDetailedPath) do
     local node = nodes[item.wp]
     if node and node.radius and node.radius > 0 then
-      points[#points + 1] = {wp = item.wp, pos = node.pos, width = node.radius + roadTolerance}
+      if #points == 0 or points[#points].wp ~= item.wp then
+        points[#points + 1] = {wp = item.wp, pos = node.pos, width = node.radius + roadTolerance}
+      end
     end
   end
   local first, last = points[1], points[#points]
-  if not first or not race.path.config.closed or first.wp == last.wp then return points end
+  local closed = race.path.config.closed
+  if not first or not closed or first.wp == last.wp then return points, closed end
 
   -- The native timing path can omit the navgraph links over the start/finish line.
   local bridge = map.getPath(last.wp, first.wp)
-  if not bridge or bridge[1] ~= last.wp or bridge[#bridge] ~= first.wp then return end
-  for index = 2, #bridge do
-    local node = nodes[bridge[index]]
-    if not node or not node.radius or node.radius <= 0 then return end
-    points[#points + 1] = {pos = node.pos, width = node.radius + roadTolerance}
+  if bridge and bridge[1] == last.wp and bridge[#bridge] == first.wp then
+    local extra = {}
+    for index = 2, #bridge do
+      local node = nodes[bridge[index]]
+      if not node or not node.radius or node.radius <= 0 then return points, false end
+      extra[#extra + 1] = {pos = node.pos, width = node.radius + roadTolerance}
+    end
+    for _, point in ipairs(extra) do points[#points + 1] = point end
+    return points, true
   end
-  return points
+  if (first.pos.x - last.pos.x)^2 + (first.pos.y - last.pos.y)^2 < 12 ^ 2
+      and math.abs(first.pos.z - last.pos.z) < 3 then
+    points[#points + 1] = first
+    return points, true
+  end
+  return points, false
 end
 
 function M.new(race)
   local mapData = map.getMap()
   if not mapData or not mapData.nodes or not race.aiDetailedPath then return nil end
-  local points = canonicalPoints(race, mapData.nodes)
-  if not points then return nil end
+  local points, closed = canonicalPoints(race, mapData.nodes)
   local segments, length = buildSegments(points)
   if length <= 0 then return nil end
-
-  local pitPoints = {}
-  local pit = raceAiPit.getRoute()
-  if pit then
-    for _, name in ipairs(pit.full) do
-      pitPoints[#pitPoints + 1] = {pos = pit.nodes[name].pos, width = 5.5}
-    end
-  end
-  return {race = race, segments = segments, length = length, pit = buildSegments(pitPoints), history = {}, dt = 0}
+  return {race = race, segments = segments, length = length, closed = closed, history = {}, dt = 0, clock = 0}
 end
 
 local function offTrack(state, wheels)
   if not wheels or #wheels < 4 then return false end
   for _, wheel in ipairs(wheels) do
-    if project(state.segments, wheel, true) then return false end
+    for _, segment in ipairs(state.segments) do
+      if wheel.x >= segment.minX and wheel.x <= segment.maxX and wheel.y >= segment.minY and wheel.y <= segment.maxY then
+        local fraction, squared, height = closestPoint(segment, wheel)
+        local width = segment.width + fraction * segment.widthChange
+        if math.abs(height) < 3 and squared <= width * width then return false end
+      end
+    end
   end
   return true
 end
 
-local function reviseShortcut(state, id, driver, history, progress, report)
-  if not history.event then return end
-  local forward = (progress - history.entryProgress + state.length) % state.length
+local function reportShortcut(state, id, driver, history, progress, report)
+  if not history.entryProgress or history.distance < minimumExcursionDistance then return end
+  local forward = progress - history.entryProgress
+  if state.closed then forward = (forward + state.length * 0.5) % state.length - state.length * 0.5 end
   local gain = forward - history.distance
-  -- A spin or travel in the opposite direction wraps to nearly a full lap.
-  if forward >= state.length * 0.3 or gain < minimumShortcutGain then return end
-  local event = history.event
+  -- Reject implausible progress jumps onto an adjacent or overlapping part of the layout.
+  if forward > history.distance * 3.5 + 8 or gain < minimumShortcutGain then return end
+  local event = history.event or {nativeLap = history.nativeLap}
   event.gain = gain
   event.detail = string.format("All four wheels left the circuit and the rejoin saved approximately %.0f m.", gain)
-  report(id, driver, event, true)
+  report(id, driver, event, history.event ~= nil)
 end
 
-local function sample(state, id, driver, vehicle, dt, report)
+local function sample(state, id, driver, vehicle, now, report)
   local position = vehicle:getPosition()
-  if project(state.pit, position, true) then
-    state.history[id] = nil
-    return
-  end
-  local progress = project(state.segments, position, false)
   local previous = state.history[id]
+  local dt = previous and now - previous.time or 0
+  if previous and dt <= 0 then return end
   local history = previous or {}
-  local distance = previous and math.sqrt((position.x - history.x)^2 + (position.y - history.y)^2) or 0
+  local dx, dy = position.x - (history.x or position.x), position.y - (history.y or position.y)
+  local distance = math.sqrt(dx * dx + dy * dy)
   -- Discard samples across vehicle resets and game/renderer stalls.
-  if dt > 0.4 or distance > dt * 120 then history, distance = {}, 0 end
+  if dt > 0.4 or distance > dt * 120 then history, distance, dt = {}, 0, 0 end
+  local outside = offTrack(state, driver.currentCorners)
+  local progress = not outside and projectProgress(state.segments, position,
+    distance >= 0.25 and dx / distance or nil, distance >= 0.25 and dy / distance or nil) or nil
+  local nativeLap = #driver.historicTimes + 1
 
-  if offTrack(state, driver.currentCorners) then
-    if not history.entryProgress then
-      history.entryProgress = history.progress or progress
-      history.nativeLap = #driver.historicTimes + 1
+  if outside then
+    if not history.nativeLap then
+      history.entryProgress = history.progress
+      history.nativeLap = history.lastLap or nativeLap
       history.duration, history.distance = 0, 0
     end
     history.duration = history.duration + dt
@@ -135,26 +149,33 @@ local function sample(state, id, driver, vehicle, dt, report)
         detail = "All four wheels left the circuit while the car was moving."}
       report(id, driver, history.event, false)
     end
-  elseif history.entryProgress then
+  elseif history.nativeLap then
     history.distance = history.distance + distance
-    reviseShortcut(state, id, driver, history, progress, report)
+    reportShortcut(state, id, driver, history, progress, report)
     history = {}
   end
 
-  history.x, history.y, history.progress = position.x, position.y, progress
+  history.x, history.y, history.progress, history.time, history.lastLap = position.x, position.y, progress, now, nativeLap
   state.history[id] = history
+end
+
+function M.sampleAtLine(state, id, report)
+  if not state then return end
+  local driver = state.race.states[id]
+  local vehicle = driver and driver.active and not driver.complete and getObjectByID(id)
+  if vehicle then sample(state, id, driver, vehicle, state.race.time or state.clock, report) end
 end
 
 function M.update(state, dt, exempt, report)
   if not state or dt <= 0 then return end
+  state.clock = state.clock + dt
   state.dt = state.dt + dt
   if state.dt < sampleInterval then return end
-  local sampleDt = state.dt
   state.dt = 0
   for id, driver in pairs(state.race.states) do
     local vehicle = driver.active and not driver.complete and getObjectByID(id)
     if vehicle and not (exempt and exempt(id, driver, vehicle)) then
-      sample(state, id, driver, vehicle, sampleDt, report)
+      sample(state, id, driver, vehicle, state.race.time or state.clock, report)
     else
       state.history[id] = nil
     end

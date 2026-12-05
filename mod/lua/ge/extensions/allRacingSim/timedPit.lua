@@ -112,14 +112,16 @@ function M.recordTrackLimit(s, driver, event, revision)
     s.validLaps[index] = nil
     if s.bestLapIndex == index then selectBestLap(s) end
   end
+  local cut = event.gain ~= nil
   local penalty = {
-    code = "TRACK_LIMITS", label = "Track limits", seconds = 0, outcome = "lap_deleted", lap = index,
+    code = cut and "CORNER_CUT" or "TRACK_LIMITS", label = cut and "Corner cutting" or "Track limits",
+    seconds = 0, outcome = "lap_deleted", lap = index,
     elapsedSeconds = math.max(0, s.race.time - s.releaseAt), phase = s.kind, driverName = s.driverName,
     detail = event.detail, source = "measured"
   }
   s.penalties[#s.penalties + 1] = penalty
   event.penalty = penalty
-  announce("Lap deleted | All four wheels left the circuit.")
+  announce(cut and "Corner cutting | Lap deleted." or "Track limits | Lap deleted.")
 end
 
 local function gateSide(position, gate)

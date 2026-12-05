@@ -181,6 +181,14 @@ local function standings(event)
         end
       end
     end
+    local stageOverall, complete = rules.getStageOverall(round)
+    if stageOverall and complete then
+      for _, result in ipairs(stageOverall) do
+        local row = byId[result.id]
+        row.points = row.points + result.points
+        if result.position then row.finishes[result.position] = (row.finishes[result.position] or 0) + 1 end
+      end
+    end
   end
   table.sort(rows, function(a, b) return countback(a, b, #rows) end)
   for index, row in ipairs(rows) do row.position, row.wins, row.finishes = index, row.finishes[1] or 0, nil end

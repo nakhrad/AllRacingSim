@@ -41,12 +41,26 @@ function M.weatherPaceMultiplier(weather)
   return 1 + precipitation + math.max(0, weather.windKph - 20) * 0.0005
 end
 
+function M.stageReferenceMs(spec)
+  if type(spec.stageDistanceKm) == "number" and spec.stageDistanceKm > 0 then
+    return spec.stageDistanceKm * (3600000 / 85)
+  end
+  local seed = 0
+  local route = spec.trackId or "stage"
+  for index = 1, #route do seed = (seed * 31 + route:byte(index)) % 28001 end
+  return 68000 + seed
+end
+
 local function opponentPace(spec, index)
-  local base = math.floor((opponentPaces[spec.id] or opponentPaces.race1)[index] * M.weatherPaceMultiplier(spec.weather) + 0.5)
+  local reference = spec.stagePoints and M.stageReferenceMs(spec) * (1 + (index - 1) * 0.035)
+    or (opponentPaces[spec.id] or opponentPaces.race1)[index]
+  local base = math.floor(reference * M.weatherPaceMultiplier(spec.weather) + 0.5)
   if not spec.seasonYear or not spec.seasonRound then return base end
   -- Fixed form variation per round keeps the same drivers distinct and makes save retries reproducible.
   local key = spec.seasonYear * 17 + spec.seasonRound * 31 + index * 37 + spec.driver * 11
-  return base + (key * key + key * 19) % 6901 - 3450
+  local variation = (key * key + key * 19) % 6901 - 3450
+  if spec.stagePoints then return math.floor(base * (1 + variation / 90000) + 0.5) end
+  return base + variation
 end
 
 local function copy(value)
@@ -170,6 +184,10 @@ local function describe(weekend, index)
     local round = custom.rounds[weekend.seasonRound]
     local override = spec.kind == "race" and round.raceTrackId or (spec.kind ~= "race" and round.timedTrackId)
     spec.trackId = override or round.trackId
+    if spec.stagePoints then
+      spec.trackId = round.stageTrackIds and round.stageTrackIds[spec.id] or spec.trackId
+      spec.stageDistanceKm = round.stageDistancesKm and round.stageDistancesKm[spec.id]
+    end
     if spec.kind == "race" then
       spec.gridLayoutId = round.gridLayoutId
       if spec.minDistanceKm then
@@ -217,10 +235,10 @@ local function customGrid(weekend, race)
   local roster, ranked, byId, included, rows = weekend.custom.roster, {}, {}, {}, {}
   local mode = race.grid
   if mode and mode ~= "roster" then
-    local fromRace = mode == "reversePrevious"
+    local fromRace = mode == "previous" or mode == "reversePrevious"
     for index = weekend.sessionIndex - 1, 1, -1 do
       local prior = weekend.sessions[index]
-      if prior.kind == (fromRace and "race" or "qualifying") then
+      if prior.kind == (fromRace and "race" or "qualifying") and not prior.stagePoints then
         for _, row in ipairs(prior.classification) do
           if row.position then ranked[#ranked + 1] = row end
         end
@@ -236,7 +254,7 @@ local function customGrid(weekend, race)
     included[entry.id] = true
   end
   for index = 1, #ranked do
-    local row = ranked[mode == "qualifying" and index or #ranked + 1 - index]
+    local row = ranked[(mode == "qualifying" or mode == "previous") and index or #ranked + 1 - index]
     add(byId[row.id], row)
   end
   for _, entry in ipairs(roster) do if not included[entry.id] then add(entry) end end
@@ -292,7 +310,64 @@ function M.getCurrent(weekend)
   return current
 end
 
-local function standings(weekend)
+function M.getStageOverall(weekend, definition)
+  if not weekend then return end
+  definition = definition or weekend.custom
+  if not definition then return end
+  local completed, planned, byId, rows = 0, 0, {}, {}
+  for index, spec in ipairs(definition.sessions) do
+    if spec.stagePoints then
+      planned = planned + 1
+      local stage = weekend.sessions[index]
+      if stage then
+        completed = completed + 1
+        for _, result in ipairs(stage.classification) do
+          local row = byId[result.id]
+          if not row then
+            row = {id = result.id, name = result.name, team = result.team, carNumber = result.carNumber,
+              isPlayer = result.isPlayer, points = 0, completedStages = 0, elapsedMs = 0, penaltyMs = 0,
+              times = {}, source = result.source, started = false}
+            byId[row.id], rows[#rows + 1] = row, row
+          end
+          row.started = row.started or result.status ~= "DNS"
+          if result.source ~= row.source then row.source = "mixed" end
+          if result.position and positive(result.bestLapMs) then
+            local penalty = result.penaltyMs or 0
+            local time = result.bestLapMs + penalty
+            row.completedStages = row.completedStages + 1
+            row.penaltyMs = row.penaltyMs + penalty
+            row.elapsedMs = row.elapsedMs + time
+            row.times[row.completedStages] = time
+          end
+        end
+      end
+    end
+  end
+  if completed == 0 then return end
+
+  table.sort(rows, function(a, b)
+    if a.completedStages ~= b.completedStages then return a.completedStages > b.completedStages end
+    if a.elapsedMs ~= b.elapsedMs then return a.elapsedMs < b.elapsedMs end
+    for index = 1, a.completedStages do
+      if a.times[index] ~= b.times[index] then return a.times[index] < b.times[index] end
+    end
+    return a.carNumber < b.carNumber
+  end)
+  for position, row in ipairs(rows) do
+    row.totalStages = planned
+    if row.completedStages == completed then
+      row.position, row.status = position, completed == planned and "CLASSIFIED" or "PROVISIONAL"
+      if completed == planned then row.points = definition.points[position] or 0 end
+    else
+      row.status = row.started and "DNF" or "DNS"
+      row.elapsedMs = nil
+    end
+    row.started, row.times = nil, nil
+  end
+  return rows, completed == planned
+end
+
+local function standings(weekend, stageOverall)
   local totals, roster = {}, weekend.custom and weekend.custom.roster or field
   for _, entry in ipairs(roster) do
     totals[entry.id] = makeRow(entry, 1)
@@ -307,6 +382,14 @@ local function standings(weekend)
         total.raceFinishes[key] = (total.raceFinishes[key] or 0) + 1
       end
       if session.kind == "race" then total.lastRacePosition = row.position or math.huge end
+    end
+  end
+  for _, row in ipairs(stageOverall or {}) do
+    if row.status == "CLASSIFIED" then
+      local total = totals[row.id]
+      total.points = total.points + row.points
+      total.raceFinishes[row.position] = (total.raceFinishes[row.position] or 0) + 1
+      total.lastRacePosition = row.position
     end
   end
 
@@ -335,14 +418,18 @@ function M.getState(weekend)
   local current = M.getCurrent(weekend)
   local descriptors = {}
   for index = 1, #(weekend.custom and weekend.custom.sessions or schedule) do descriptors[index] = describe(weekend, index) end
+  local stageOverall, stageOverallComplete = M.getStageOverall(weekend)
   return {format = weekend.format, sessionIndex = weekend.sessionIndex, current = current, schedule = descriptors,
-    sessions = sessions, latest = sessions[#sessions], complete = current == nil, standings = standings(weekend),
+    sessions = sessions, latest = sessions[#sessions], complete = current == nil, standings = standings(weekend, stageOverall),
+    stageOverall = stageOverall, stageOverallComplete = stageOverallComplete,
     grid = getGrid(weekend, current)}
 end
 
 local function orderTimed(a, b)
-  if a.bestLapMs ~= b.bestLapMs then
-    return (a.bestLapMs or math.huge) < (b.bestLapMs or math.huge)
+  local aTime = (a.bestLapMs or math.huge) + (a.penaltyMs or 0)
+  local bTime = (b.bestLapMs or math.huge) + (b.penaltyMs or 0)
+  if aTime ~= bTime then
+    return aTime < bTime
   end
   if a.bestLapSetMs ~= b.bestLapSetMs then
     return (a.bestLapSetMs or math.huge) < (b.bestLapSetMs or math.huge)
@@ -367,9 +454,11 @@ local function timedRows(spec, outcome, custom)
       if type(input.penalties) == "table" and #input.penalties > 0 then row.penalties = copy(input.penalties) end
     end
     if input and not input.simulateResult then
-      row.bestLapMs = input.status ~= "skipped" and positive(input.bestLapMs) and input.bestLapMs or nil
+      local validFinish = input.status ~= "skipped" and (not spec.stagePoints or input.status == "finished")
+      row.bestLapMs = validFinish and positive(input.bestLapMs) and input.bestLapMs or nil
       row.bestLapSetMs = row.bestLapMs and positive(input.bestLapSetMs) and input.bestLapSetMs or nil
       row.status = row.bestLapMs and "CLASSIFIED" or (input.status == "skipped" and "DNS" or "NO TIME")
+      if spec.stagePoints and input.status == "retired" then row.status = "DNF" end
       row.source = (outcome.wasSimulated or input.simulated) and "simulated" or row.isPlayer and "player" or "live"
     else
       row.bestLapMs = opponentPace(spec, index - 1)
@@ -377,13 +466,27 @@ local function timedRows(spec, outcome, custom)
       row.status = "CLASSIFIED"
       row.source = "simulated"
     end
+    if spec.stagePoints then
+      local timePenalty = 0
+      for _, penalty in ipairs(row.penalties or {}) do
+        if penalty.outcome == "time_penalty" and positive(penalty.seconds) then timePenalty = timePenalty + penalty.seconds end
+      end
+      if input and positive(input.timePenaltySeconds) then timePenalty = input.timePenaltySeconds end
+      row.penaltyMs = math.floor(timePenalty * 1000 + 0.5)
+      if row.bestLapMs and row.bestLapMs > spec.durationSeconds * 1000 then
+        row.bestLapMs, row.bestLapSetMs, row.status = nil, nil, "DNF"
+        row.reason = "Stage time exceeded the time limit."
+      end
+      row.elapsedMs = row.bestLapMs
+      if row.source == "simulated" and row.bestLapMs then row.completedLaps = 1 end
+    end
     rows[#rows + 1] = row
   end
   table.sort(rows, orderTimed)
   for index, row in ipairs(rows) do
     if row.bestLapMs then row.position = index end
   end
-  if spec.kind == "qualifying" and rows[1].position then rows[1].points = custom and custom.polePoints or 1 end
+  if spec.kind == "qualifying" and not spec.stagePoints and rows[1].position then rows[1].points = custom and custom.polePoints or 1 end
   return rows
 end
 
@@ -541,8 +644,10 @@ function M.resolve(weekend, outcome)
   if weather then weather.application = copy(outcome.weatherApplication) end
   nextWeekend.sessions[weekend.sessionIndex] = {id = spec.id, label = spec.label, kind = spec.kind,
     status = outcome.status, classification = rows, player = player, reason = outcome.reason,
+    stagePoints = spec.stagePoints,
     simulated = outcome.status ~= "finished" or outcome.wasSimulated == true, minimumLaps = threshold, weather = weather,
     start = spec.start, lapCount = scoredLapTarget, minDistanceKm = spec.minDistanceKm, lapLengthKm = spec.lapLengthKm,
+    lapsAfterTimeLimit = spec.lapsAfterTimeLimit,
     formationSafetyCar = spec.formationSafetyCar, formationTireWarmup = spec.formationTireWarmup,
     formationLaps = spec.formationLaps, rollingRelease = spec.rollingRelease, scheduledLapCount = spec.scheduledLapCount,
     timeLimited = spec.timeLimited, durationSeconds = spec.kind == "race" and spec.durationSeconds or nil}

@@ -157,7 +157,9 @@ local function reportLimits(state, id, driver, event, revision)
       incident.code, incident.label, incident.detail = "CORNER_CUT", "Corner cutting", event.detail
     end
   else
-    event.penalty = penalty(state, car, "TRACK_LIMITS", "Track limits", index, event.detail)
+    local cut = event.gain ~= nil
+    event.penalty = penalty(state, car, cut and "CORNER_CUT" or "TRACK_LIMITS",
+      cut and "Corner cutting" or "Track limits", index, event.detail)
     car.invalid[index] = true
     car.timingDirty = true
   end

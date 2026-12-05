@@ -394,7 +394,9 @@ function M.getState(isBusy)
       calendar[#calendar + 1] = round
       if series == viewed then
         local item = deepcopy(round)
-        item.sessions = series.rounds[roundIndex] and series.rounds[roundIndex].sessions or {}
+        local saved = series.rounds[roundIndex]
+        item.sessions = saved and saved.sessions or {}
+        if saved then item.stageOverall, item.stageOverallComplete = rules.getStageOverall(saved, series.definition) end
         if roundIndex == nextIndex(series) then
           local session = rules.getCurrent(hydrate(series, roundIndex))
           item.forecast = session and session.weather

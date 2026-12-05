@@ -1,4 +1,5 @@
 local M = {}
+local rules = require("/lua/ge/extensions/allRacingSim/weekendRules")
 
 local function addRace(row, result)
   if result.status ~= "DNS" then row.starts = row.starts + 1 end
@@ -34,8 +35,20 @@ function M.standings(definition, weekends, playerControlled)
         if row then
           row.points = row.points + result.points
           if session.kind == "race" then addRace(row, result) end
-          if session.kind == "qualifying" and result.position == 1 then row.poles = row.poles + 1 end
-          if result.bestLapMs then row.fastestLapMs = math.min(row.fastestLapMs or math.huge, result.bestLapMs) end
+          if not session.stagePoints then
+            if session.kind == "qualifying" and result.position == 1 then row.poles = row.poles + 1 end
+            if result.bestLapMs then row.fastestLapMs = math.min(row.fastestLapMs or math.huge, result.bestLapMs) end
+          end
+        end
+      end
+    end
+    local stageOverall, complete = rules.getStageOverall(weekend, definition)
+    if complete then
+      for _, result in ipairs(stageOverall) do
+        local row = byId[result.id]
+        if row then
+          row.points = row.points + result.points
+          addRace(row, result)
         end
       end
     end

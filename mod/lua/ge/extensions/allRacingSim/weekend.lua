@@ -128,6 +128,9 @@ local function layoutFor(session)
   if not session or not session.trackId then return end
   local layout = creator.getLayout(session.trackId)
   if not layout then return nil, "Install the map and mission used by this round." end
+  if session.stagePoints and layout.kind ~= "stage" then
+    return layout, "Choose a point-to-point layout for this scored stage."
+  end
   if not raceDistance.validTarget(session) or (session.minDistanceKm and layout.kind == "stage") then
     return layout, "Set a valid lap count or choose a circuit with a measured lap length."
   end
@@ -186,9 +189,11 @@ function M.getState()
         phase = live.phase,
         durationSeconds = live.session.durationSeconds,
         elapsedSeconds = live.elapsed,
-        remainingSeconds = math.max(0, live.session.durationSeconds - live.elapsed),
+        remainingSeconds = not live.session.stagePoints and math.max(0, live.session.durationSeconds - live.elapsed) or nil,
+        timedStage = live.session.stagePoints,
         bestLapMs = live.bestLapMs,
         completedLaps = live.completedLaps,
+        trackLimitsUnavailable = live.race ~= nil and live.trackLimitsEnabled and not live.trackLimits,
         flag = live.timedPit and timedPit.getFlag(live.timedPit, live.phase == "returning" and "chequered" or live.phase),
         penalties = (live.timedPit or live.genericTiming) and (live.timedPit or live.genericTiming).penalties
       }
@@ -425,6 +430,7 @@ local function commit(outcome)
     return false
   end
   if live then
+    if live.originalTimedCompleteLap then live.race.completeLap = live.originalTimedCompleteLap end
     stopping = {missionId = live.missionId, returnToPaddock = outcome.returnToPaddock}
     raceWeather.restore(live.weatherSnapshot)
     stopPlayerAutoReturn()
@@ -660,7 +666,8 @@ function M.onRaceStarted(race, vehicle)
     end
     if not activeTiming then return end
   end
-  live.race = race
+  if live.originalTimedCompleteLap then live.race.completeLap = live.originalTimedCompleteLap end
+  live.race, live.originalTimedCompleteLap = race, nil
   live.startedAt = race.time
   live.playerId = vehicle:getID()
   live.phase = "running"
@@ -679,6 +686,7 @@ function M.onRaceStarted(race, vehicle)
       durationSeconds = session.durationSeconds,
       lapCount = session.scheduledLapCount or session.lapCount,
       timeLimited = session.timeLimited,
+      lapsAfterTimeLimit = session.lapsAfterTimeLimit,
       gridSlots = live.gridSlots,
       startProcedure = session.start,
       formationSafetyCar = session.formationSafetyCar,
@@ -708,13 +716,29 @@ function M.onRaceStarted(race, vehicle)
     end
   elseif not live.generic then
     live.timedPit = timedPit.start(race, vehicle, live.session)
-    if not live.session.raceRules or live.session.raceRules.trackLimits.enabled then live.trackLimits = trackLimits.new(race) end
     practice.start(race, vehicle)
   else
-    if not live.session.raceRules or live.session.raceRules.trackLimits.enabled then live.trackLimits = trackLimits.new(race) end
     live.genericTiming = {race = race, kind = live.session.kind, driverName = live.session.startingDriver,
       releaseAt = race.time, firstExitAt = race.time, closeAt = race.time + live.session.durationSeconds,
       penalties = {}, restartedLaps = {}, invalid = {}, validLaps = {}, deletions = {}, nextDeletion = 1, checkedLaps = 0}
+  end
+  if live.session.kind ~= "race" then
+    live.trackLimitsEnabled = not live.session.raceRules or live.session.raceRules.trackLimits.enabled
+    live.trackLimits = live.trackLimitsEnabled and trackLimits.new(race)
+    if live.trackLimits then
+      local active = live
+      local completeLap = race.completeLap
+      live.originalTimedCompleteLap = completeLap
+      race.completeLap = function(current, id, endTime)
+        if live == active and id == active.playerId and not active.recovery and not active.timedPlayerFinished
+            and (not active.timedPit or not active.timedPit.inPit) then
+          trackLimits.sampleAtLine(active.trackLimits, id, function(_, driver, event, revision)
+            timedPit.recordTrackLimit(active.timedPit or active.genericTiming, driver, event, revision)
+          end)
+        end
+        return completeLap(current, id, endTime)
+      end
+    end
   end
   if not live.generic then pitRepair.start(vehicle) end
   publish(live.timedPit and (live.session.label .. " | Wait for green at pit exit.") or (live.session.label .. " is underway."))
@@ -746,6 +770,7 @@ function M.interrupt()
   stopping = nil
   returningToPaddock = false
   if live then
+    if live.originalTimedCompleteLap then live.race.completeLap = live.originalTimedCompleteLap end
     raceWeather.restore(live.weatherSnapshot)
     stopPlayerAutoReturn()
     spectator.stop()
@@ -793,6 +818,10 @@ local function updateGenericTimedSession(dt)
   live.elapsed, live.bestLapMs, live.bestLapSetMs = timedPit.timing(timing, driver)
   live.completedLaps = #driver.historicTimes
   local lastLap = driver.historicTimes[live.completedLaps]
+  if live.session.stagePoints and live.race.time >= expiry and not lastLap then
+    finishWeekendSession("retired", "Stage time limit elapsed.")
+    return
+  end
   if live.race.time >= expiry and not live.stage then
     live.phase = "chequered"
     if lastLap and lastLap.endTime >= expiry or live.race.time >= expiry + timedReturnLimit then finishWeekendSession("finished") end

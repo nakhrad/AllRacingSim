@@ -35,6 +35,7 @@ local function pace(entry, spec, seriesKey, driverNumber)
   local venue = spec.trackId or "hirochi-short"
   -- Calibrate the stock circuit separately. Other layouts have a modeled reference pace.
   local reference = venue == "hirochi-short" and 79000 or 68000 + unit(venue) * 28000
+  if spec.stagePoints then reference = rules.stageReferenceMs(spec) end
   local driverPace = (unit(driverKey) - 0.5) * 0.07
   local carPace = (unit(carKey) - 0.5) * 0.025
   local form = (unit(driverKey .. "|" .. tostring(spec.seasonRound or 1)) - 0.5) * 0.04
@@ -45,6 +46,15 @@ local function timedResult(entry, index, spec, seriesKey, sessionKey)
   local random = stream(sessionKey .. "|" .. entry.id)
   local reference = pace(entry, spec, seriesKey)
   local expiry = spec.durationSeconds * 1000
+  if spec.stagePoints then
+    local time = round(reference * (0.985 + 0.037 * random()))
+    if time > expiry then
+      return {status = "retired", completedLaps = 0, elapsedMs = expiry, simulated = true,
+        reason = "Modeled stage time exceeded the time limit."}
+    end
+    return {status = "finished", completedLaps = 1, bestLapMs = time, bestLapSetMs = time,
+      elapsedMs = time, simulated = true}
+  end
   local elapsed = round(reference * 0.72 + (index - 1) * 1800)
   local laps, best, bestSet = 0
   while elapsed < expiry do
@@ -100,7 +110,7 @@ local function simulateRace(weekend, spec, seriesKey, sessionKey)
   if allRetiring then cars[1].retirement = nil end
 
   local expiresAt = distance.timeLimitMs(spec)
-  local flagAt, leaderLaps
+  local flagAt, leaderLaps, timeFlagLap
   while true do
     local first, nextAt
     for _, car in ipairs(cars) do
@@ -125,8 +135,13 @@ local function simulateRace(weekend, spec, seriesKey, sessionKey)
         first.bestLapMs = first.lapMs
       end
       local distanceReached = spec.lapCount and first.completedLaps >= spec.lapCount
-      if not flagAt and (distanceReached or nextAt >= expiresAt) and leaderOnLap(cars, first) then
-        flagAt, leaderLaps = nextAt, first.completedLaps
+      if not flagAt and leaderOnLap(cars, first) then
+        if not timeFlagLap and nextAt >= expiresAt then
+          timeFlagLap = first.completedLaps + (spec.lapsAfterTimeLimit or 0)
+        end
+        if distanceReached or timeFlagLap and first.completedLaps >= timeFlagLap then
+          flagAt, leaderLaps = nextAt, first.completedLaps
+        end
       end
       if flagAt then first.crossingAt = nil else nextCrossing(first) end
     end

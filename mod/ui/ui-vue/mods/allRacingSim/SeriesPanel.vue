@@ -133,6 +133,20 @@
           </summary>
           <p v-if="!round.complete && formatWeather(round.forecast)">Next session forecast · {{ formatWeather(round.forecast) }}</p>
           <p v-if="!round.sessions?.length">Results appear as sessions finish.</p>
+          <div v-if="round.stageOverall?.length" class="ars-series-session ars-series-table-wrap">
+            <h4>{{ round.stageOverallComplete ? 'Stage overall' : 'Provisional stage overall' }}</h4>
+            <table aria-label="Stage overall classification">
+              <thead><tr><th scope="col">Place</th><th scope="col">Crew</th><th scope="col">Total time</th><th scope="col">Points</th></tr></thead>
+              <tbody>
+                <tr v-for="entry in round.stageOverall" :key="entry.id">
+                  <td>{{ entry.position ? `P${entry.position}` : '—' }}</td>
+                  <th scope="row">{{ entry.name }}<small>{{ entry.team }}</small></th>
+                  <td>{{ entry.elapsedMs ? formatTime(entry.elapsedMs) : entry.status }}</td>
+                  <td>{{ entry.points }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <div v-for="session in round.sessions" :key="session.id" class="ars-series-session">
             <h4>{{ session.label }}</h4>
             <p v-if="session.start">{{ raceStartProcedure(session.start).label }}</p>
@@ -150,6 +164,11 @@
                       <small v-if="entry.source === 'simulated'">Simulated</small>
                       <small v-if="entry.penalty || entry.reason">{{ entry.penalty || entry.reason }}</small>
                       <small v-if="entry.penaltyMs > 0">+{{ formatTime(entry.penaltyMs) }}</small>
+                      <small v-for="(incident, incidentIndex) in entry.penalties" :key="incidentIndex">
+                        {{ incident.label || incident.code }}<template v-if="incident.lap > 0"> · Lap {{ incident.lap }}</template>
+                        <template v-if="incident.seconds > 0"> · +{{ incident.seconds }} s</template>
+                        <template v-else-if="incident.outcome === 'lap_deleted'"> · Lap deleted</template>
+                      </small>
                     </td>
                     <td>{{ entry.points ?? 0 }}</td>
                   </tr>

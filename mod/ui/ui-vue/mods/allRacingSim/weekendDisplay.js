@@ -9,12 +9,16 @@ export function formatClock(seconds) {
 
 export function raceLengthLabel(session) {
   if (!session) return ""
-  if (!session.lapCount) return Number.isFinite(session.durationSeconds) ? formatClock(session.durationSeconds) : ""
+  if (session.stagePoints) return session.stageDistanceKm ? `${session.stageDistanceKm} km` : "Timed stage"
+  const extra = session.lapsAfterTimeLimit > 0
+    ? ` + ${session.lapsAfterTimeLimit} ${session.lapsAfterTimeLimit === 1 ? "lap" : "laps"}` : ""
+  const duration = Number.isFinite(session.durationSeconds) ? `${formatClock(session.durationSeconds)}${extra}` : ""
+  if (!session.lapCount) return duration
   const fields = [`${session.lapCount} ${session.lapCount === 1 ? "lap" : "laps"}`]
   if (session.minDistanceKm && session.lapLengthKm) {
     fields.push(`${(session.lapCount * Math.round(session.lapLengthKm * 1000) / 1000).toFixed(2)} km`)
   }
-  if (session.timeLimited !== false && Number.isFinite(session.durationSeconds)) fields.push(`${formatClock(session.durationSeconds)} cap`)
+  if (session.timeLimited !== false && duration) fields.push(`${duration} cap`)
   return fields.join(" · ")
 }
 

@@ -147,6 +147,13 @@
               {{ table.value(entry) }}
               <small v-if="table.classification && Number.isFinite(entry.penaltyMs)">+{{ formatTime(entry.penaltyMs) }}</small>
               <small v-if="table.classification && (entry.penalty || entry.reason)">{{ entry.penalty || entry.reason }}</small>
+              <template v-if="table.classification">
+                <small v-for="(incident, incidentIndex) in entry.penalties" :key="incidentIndex">
+                  {{ incident.label || incident.code }}<template v-if="incident.lap > 0"> · Lap {{ incident.lap }}</template>
+                  <template v-if="incident.seconds > 0"> · +{{ incident.seconds }} s</template>
+                  <template v-else-if="incident.outcome === 'lap_deleted'"> · Lap deleted</template>
+                </small>
+              </template>
             </td>
           </tr>
         </tbody>
@@ -243,6 +250,11 @@ const tables = computed(() => {
     const timedLap = selectedResult.value.kind !== "race"
     data.push({ label: `${selectedResult.value.label || "Latest"} results`, placeLabel: "Place", valueLabel: "Result",
       classification: true, entries: selectedResult.value.classification, value: entry => resultValue(entry, timedLap) })
+  }
+  if (props.weekend.stageOverall?.length) {
+    data.push({ label: props.weekend.stageOverallComplete ? "Stage overall" : "Provisional stage overall",
+      placeLabel: "Place", valueLabel: "Total time", classification: true, entries: props.weekend.stageOverall,
+      value: entry => entry.elapsedMs ? formatTime(entry.elapsedMs) : entry.status })
   }
   if (props.weekend.standings?.length) {
     data.push({ label: "Weekend standings", placeLabel: "Place", valueLabel: "Points", entries: props.weekend.standings,

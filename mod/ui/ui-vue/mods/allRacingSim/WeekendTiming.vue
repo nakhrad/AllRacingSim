@@ -5,7 +5,8 @@
         <h2>{{ session?.label || 'GT Sprint Weekend' }}</h2>
         <span v-if="live.phase && !flag" :data-phase="live.phase">{{ phaseLabel(live.phase) }}</span>
       </div>
-      <strong v-if="Number.isFinite(live.remainingSeconds)">{{ formatClock(live.remainingSeconds) }}</strong>
+      <strong v-if="live.timedStage">{{ formatClock(live.elapsedSeconds) }}</strong>
+      <strong v-else-if="Number.isFinite(live.remainingSeconds)">{{ formatClock(live.remainingSeconds) }}</strong>
       <strong v-else-if="live.lapCount">{{ live.completedLaps }} / {{ live.lapCount }} laps</strong>
     </header>
 
@@ -25,6 +26,10 @@
     </div>
 
     <dl>
+      <div v-if="!hud && live.timedStage">
+        <dt>Stage elapsed</dt>
+        <dd>{{ formatClock(live.elapsedSeconds) }}</dd>
+      </div>
       <div v-if="!hud && live.phase && !flag">
         <dt>Track state</dt>
         <dd>{{ phaseLabel(live.phase) }}</dd>
@@ -41,7 +46,7 @@
         <dt>Formation lap</dt>
         <dd>{{ live.formationLap }} / {{ live.formationLaps }}</dd>
       </div>
-      <div v-else-if="Number.isFinite(live.completedLaps)">
+      <div v-else-if="!live.timedStage && Number.isFinite(live.completedLaps)">
         <dt>Laps complete</dt>
         <dd>{{ live.completedLaps }}<template v-if="live.lapCount || session?.lapCount"> / {{ live.lapCount || session.lapCount }}</template></dd>
       </div>
@@ -99,6 +104,7 @@
       </div>
     </dl>
     <p v-if="live.pitMessage" class="ars-timing-note">{{ live.pitMessage }}</p>
+    <p v-if="live.trackLimitsUnavailable" class="ars-timing-note">Track limits are unavailable on this layout.</p>
     <p v-if="!live.recovery && live.repair?.message" class="ars-timing-note" :data-repair="live.repair.severity">
       {{ live.repair.message }}
     </p>
