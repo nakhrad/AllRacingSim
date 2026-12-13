@@ -16,6 +16,26 @@ local function baseDriverId(series, entry, slot)
   return string.format("%s:%s:%d", series.id, entry.id, slot)
 end
 
+local function reserveId(driverId)
+  return driverId .. ":reserve"
+end
+
+function M.isReleased(state, series, roundIndex, entryId, driverId)
+  local season = series.season or 1
+  for _, release in ipairs(state and state.releases or {}) do
+    if release.seriesId == series.id and release.entryId == entryId and release.driverId == driverId
+        and (season > release.fromSeason or season == release.fromSeason and roundIndex >= release.fromRound) then
+      return true
+    end
+  end
+  return false
+end
+
+function M.coversRound(contract, roundIndex)
+  return roundIndex >= contract.firstRound and roundIndex <= contract.lastRound
+    and (not contract.releasedFromRound or roundIndex < contract.releasedFromRound)
+end
+
 function M.family(definition)
   return (definition.preset or "custom"):match("^%a+") or "custom"
 end
@@ -39,6 +59,8 @@ end
 
 local function registeredDrivers(state)
   local drivers, known = {player}, {[M.playerId] = player}
+  local released = {}
+  for _, release in ipairs(state.releases or {}) do released[release.driverId] = true end
   for _, series in ipairs(state.series) do
     for _, entry in ipairs(series.definition.roster) do
       for slot = 1, 2 do
@@ -46,6 +68,12 @@ local function registeredDrivers(state)
         if not known[id] then
           local identity = {id = id, name = entry["driver" .. slot], homeSeries = series.name, team = entry.team}
           known[id], drivers[#drivers + 1] = identity, identity
+          if released[id] then
+            local name = "Reserve #" .. entry.carNumber
+            if entry.driver1 ~= entry.driver2 then name = name .. " · Seat " .. slot end
+            local reserve = {id = reserveId(id), name = name, homeSeries = series.name, team = entry.team}
+            known[reserve.id], drivers[#drivers + 1] = reserve, reserve
+          end
         end
       end
     end
@@ -60,29 +88,58 @@ end
 
 function M.roster(series, roundIndex, contracts, state)
   local roster, entries = {}, {}
+  local known
+  local function driverById(id)
+    if not known then
+      local _, identities = registeredDrivers(state or {series = {series}})
+      known = identities
+    end
+    return known[id]
+  end
+
+  local function assign(entry, slot, driver)
+    local key = "driver" .. slot
+    entry[key], entry[key .. "Id"] = driver.name, driver.id
+  end
+
   for index, entry in ipairs(series.definition.roster) do
     local driver = copy(entry)
     driver.driver1Id = baseDriverId(series, entry, 1)
     driver.driver2Id = baseDriverId(series, entry, 2)
+    for slot = 1, 2 do
+      local id = driver["driver" .. slot .. "Id"]
+      if M.isReleased(state, series, roundIndex, entry.id, id) then
+        assign(driver, slot, driverById(reserveId(id)))
+      end
+    end
     roster[index], entries[entry.id] = driver, driver
   end
-  local known
+
   for _, contract in ipairs(contracts or {}) do
     local entry = entries[contract.entryId]
     if entry and contract.seriesId == series.id and contract.season == (series.season or 1)
-        and contract.firstRound <= roundIndex and contract.lastRound >= roundIndex then
-      if not known then
-        local _, byId = registeredDrivers(state or {series = {series}})
-        known = byId
-      end
-      local driver = known[contract.driverId]
-      if driver then
-        local key = "driver" .. contract.slot
-        entry[key], entry[key .. "Id"] = driver.name, driver.id
-      end
+        and M.coversRound(contract, roundIndex) then
+      local driver = driverById(contract.driverId)
+      if driver then assign(entry, contract.slot, driver) end
     end
   end
   return roster
+end
+
+function M.playerRoster(roster, targetEntryId)
+  local lineup, targetIndex = {}, nil
+  for index, entry in ipairs(roster) do
+    lineup[index] = copy(entry)
+    if entry.id == targetEntryId then targetIndex = index end
+  end
+  if not targetIndex then return nil end
+  if targetIndex ~= 1 then
+    local regular, target = lineup[1], lineup[targetIndex]
+    regular.originalEntryId, target.originalEntryId = regular.id, target.id
+    regular.id, target.id = target.id, regular.id
+    lineup[1], lineup[targetIndex] = target, regular
+  end
+  return lineup
 end
 
 local function totals()

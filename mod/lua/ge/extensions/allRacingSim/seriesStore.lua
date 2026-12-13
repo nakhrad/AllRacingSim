@@ -87,9 +87,15 @@ local function getSeason(series, number)
   return series.history and series.history[number]
 end
 
+local function findEntry(series, id)
+  for _, entry in ipairs(series.definition.roster) do
+    if entry.id == id then return entry end
+  end
+end
+
 local function covers(contract, series, index)
   return contract.seriesId == series.id and contract.season == seasonNumber(series)
-    and index >= contract.firstRound and index <= contract.lastRound
+    and career.coversRound(contract, index)
 end
 
 local function seatContract(state, series, index, entryId, slot)
@@ -100,23 +106,45 @@ local function seatContract(state, series, index, entryId, slot)
   end
 end
 
+local function playerContract(state, series, index)
+  for _, contract in ipairs(state.contracts or {}) do
+    if contract.driverId == career.playerId and covers(contract, series, index) then return contract end
+  end
+end
+
+local function playerEntry(state, series, index)
+  local contract = playerContract(state, series, index)
+  if contract then return contract.entryId end
+  if series.id ~= state.playerSeriesId or seatContract(state, series, index, "player", 1) then return end
+  for _, previous in ipairs(state.contracts or {}) do
+    if previous.driverId == career.playerId and previous.seriesId == series.id and previous.season == seasonNumber(series)
+        and previous.releasedFromRound and index >= previous.releasedFromRound and index <= previous.lastRound then
+      return
+    end
+  end
+  return "player"
+end
+
 local function canDrive(state, series, index)
-  local contract = seatContract(state, series, index, "player", 1)
-  if contract then return contract.driverId == career.playerId end
-  return series.id == state.playerSeriesId
+  return playerEntry(state, series, index) ~= nil
+end
+
+local function plannedRoster(state, series, index)
+  local roster = career.roster(series, index, state.contracts, state)
+  local id = playerEntry(state, series, index)
+  if id == "player" and not playerContract(state, series, index) then
+    local entry = roster[1]
+    if entry.driver1Id == entry.driver2Id then entry.driver2Id = career.playerId end
+    entry.driver1Id = career.playerId
+  end
+  return roster, id
 end
 
 local function effectiveRoster(state, series, index)
   local stored = series.rounds[index]
   if stored and stored.roster then return stored.roster, stored.playerControlled end
-  local roster = career.roster(series, index, state.contracts, state)
-  local playerControlled = canDrive(state, series, index)
-  if playerControlled then
-    local entry = roster[1]
-    if entry.driver1Id == entry.driver2Id then entry.driver2Id = career.playerId end
-    entry.driver1Id = career.playerId
-  end
-  return roster, playerControlled
+  local roster, id = plannedRoster(state, series, index)
+  return id and career.playerRoster(roster, id) or roster, id ~= nil
 end
 
 local function hydrate(state, series, index)
@@ -139,14 +167,28 @@ end
 
 local function validRoster(roster, original)
   if not validList(roster, #original) or #roster ~= #original then return false end
+  local byId = {}
+  for _, entry in ipairs(original) do byId[entry.id] = entry end
+  local newPlayer, oldPlayer
   for index, entry in ipairs(roster) do
-    local expected = original[index]
-    if type(entry) ~= "table" or entry.id ~= expected.id or entry.carNumber ~= expected.carNumber
+    if type(entry) ~= "table" or entry.id ~= original[index].id then return false end
+    local originalId = entry.originalEntryId or entry.id
+    local expected = byId[originalId]
+    if not expected or entry.carNumber ~= expected.carNumber
         or entry.team ~= expected.team or entry.model ~= expected.model or entry.config ~= expected.config
         or not validName(entry.driver1) or not validName(entry.driver2)
         or not validName(entry.driver1Id) or not validName(entry.driver2Id) then return false end
+    if originalId ~= entry.id then
+      if index == 1 then
+        newPlayer = originalId
+      elseif originalId == "player" and not oldPlayer then
+        oldPlayer = entry.id
+      else
+        return false
+      end
+    end
   end
-  return true
+  return newPlayer == oldPlayer
 end
 
 local function validRounds(state, calendar, definition, complete)
@@ -181,12 +223,32 @@ local function validContracts(state)
     local series = find(state, contract.seriesId)
     local calendar = series and getSeason(series, contract.season)
     if not calendar or contract.lastRound > #calendar.dates or not career.findDriver(state, contract.driverId) then return false end
-    if contract.driverId == career.playerId and (contract.entryId ~= "player" or contract.slot ~= 1) then return false end
-    local knownSeat = false
-    for _, entry in ipairs(series.definition.roster) do
-      if entry.id == contract.entryId then knownSeat = true; break end
+    if not findEntry(series, contract.entryId) or contract.driverId == career.playerId and contract.slot ~= 1 then return false end
+    local released = contract.releasedFromRound
+    if released ~= nil and (not positiveInteger(released) or released < contract.firstRound or released > contract.lastRound) then
+      return false
     end
-    if not knownSeat then return false end
+  end
+  return true
+end
+
+local function validReleases(state)
+  if state.releases == nil then return true end
+  if not validList(state.releases, math.huge) then return false end
+  local seen = {}
+  for _, release in ipairs(state.releases) do
+    if type(release) ~= "table" or not positiveInteger(release.fromSeason) or not positiveInteger(release.fromRound) then
+      return false
+    end
+    local series = find(state, release.seriesId)
+    if not series or release.fromRound > #series.dates or release.fromSeason > seasonNumber(series) + 1
+        or release.fromSeason == seasonNumber(series) + 1 and release.fromRound ~= 1 then return false end
+    local regularRoster = career.roster(series, 1)
+    local regular
+    for _, entry in ipairs(regularRoster) do if entry.id == release.entryId then regular = entry; break end end
+    local driverId = release.driverId
+    if not regular or driverId ~= regular.driver1Id and driverId ~= regular.driver2Id or seen[driverId] then return false end
+    seen[driverId] = true
   end
   return true
 end
@@ -219,7 +281,8 @@ local function validSave(candidate)
     local upcoming = nextIndex(series)
     if candidate.date and upcoming and series.dates[upcoming] < candidate.date then return false end
   end
-  if candidate.playerSeriesId ~= nil and not ids[candidate.playerSeriesId] or not validContracts(candidate) then return false end
+  if candidate.playerSeriesId ~= nil and not ids[candidate.playerSeriesId]
+      or not validReleases(candidate) or not validContracts(candidate) then return false end
   for _, series in ipairs(candidate.series) do
     if not validParent(candidate, series.id, series.parentId) then return false end
   end
@@ -313,35 +376,65 @@ end
 
 local function driverInRoster(roster, driverId, excludedEntry, secondSeat)
   for _, entry in ipairs(roster) do
-    if entry.id ~= excludedEntry and (entry.driver1Id == driverId or secondSeat and entry.driver2Id == driverId) then return true end
+    if (entry.originalEntryId or entry.id) ~= excludedEntry
+        and (entry.driver1Id == driverId or secondSeat and entry.driver2Id == driverId) then return true end
   end
   return false
 end
 
-local function clashOnCalendar(state, driverId, date, exceptSeries, onlySeries)
-  for _, series in ipairs(onlySeries and {onlySeries} or state.series) do
+local function archivedBooking(round, driverId)
+  for _, session in ipairs(round.sessions) do
+    for _, row in ipairs(session.classification) do
+      if row.driverId == driverId or row.reliefDriverId == driverId
+          or driverId == career.playerId and row.isPlayer and row.source == "player" then return true end
+    end
+  end
+  return false
+end
+
+local function clashOnCalendar(state, driverId, date, exceptSeries)
+  local week = dates.weekKey(date)
+  for _, series in ipairs(state.series) do
     if series.id ~= exceptSeries then
       local secondSeat = hasSecondSeat(series)
       for index, roundDate in ipairs(series.dates) do
-        if roundDate > date then break end
-        if roundDate == date and driverInRoster(effectiveRoster(state, series, index), driverId, nil, secondSeat) then return series end
+        local roundWeek = dates.weekKey(roundDate)
+        if roundWeek > week then break end
+        if roundWeek == week and driverInRoster(effectiveRoster(state, series, index), driverId, nil, secondSeat) then
+          return series, roundDate
+        end
+      end
+      for _, archive in ipairs(series.history or {}) do
+        if dates.weekKey(archive.dates[#archive.dates]) >= week and dates.weekKey(archive.dates[1]) <= week then
+          for index, roundDate in ipairs(archive.dates) do
+            local round = archive.rounds[index]
+            if dates.weekKey(roundDate) == week and (round.roster
+                and driverInRoster(round.roster, driverId, nil, secondSeat) or archivedBooking(round, driverId)) then
+              return series, roundDate
+            end
+          end
+        end
       end
     end
   end
 end
 
--- New dates or a new default human seat must respect previously signed guest appearances.
+-- Check the new schedule or default seat without revalidating existing bookings.
 local function existingCommitment(state, series, onlyPlayer)
-  for _, contract in ipairs(state.contracts or {}) do
-    if contract.seriesId ~= series.id and (not onlyPlayer or contract.driverId == career.playerId) then
-      local destination = find(state, contract.seriesId)
-      if contract.season == seasonNumber(destination) then
-        for index = contract.firstRound, contract.lastRound do
-          local date = destination.dates[index]
-          if (not state.date or date >= state.date)
-              and clashOnCalendar(state, contract.driverId, date, destination.id, series) then
-            return career.findDriver(state, contract.driverId), date
-          end
+  local slots = hasSecondSeat(series) and 2 or 1
+  for index = #series.rounds + 1, #series.dates do
+    local date = series.dates[index]
+    if onlyPlayer then
+      if canDrive(state, series, index) then
+        local conflict = clashOnCalendar(state, career.playerId, date, series.id)
+        if conflict then return career.findDriver(state, career.playerId), conflict, date end
+      end
+    else
+      for _, entry in ipairs(effectiveRoster(state, series, index)) do
+        for slot = 1, slots do
+          local id = entry["driver" .. slot .. "Id"]
+          local conflict = clashOnCalendar(state, id, date, series.id)
+          if conflict then return career.findDriver(state, id), conflict, date end
         end
       end
     end
@@ -359,8 +452,8 @@ function M.setPlayer(id)
     local open = nextSave.open
     if open and not canDrive(nextSave, find(nextSave, open.id), open.index) then nextSave.open = nil end
     if series then
-      local driver, date = existingCommitment(nextSave, find(nextSave, id), true)
-      if driver then return fail("Your guest contract already has a round on " .. date .. ".") end
+      local driver, conflict, date = existingCommitment(nextSave, find(nextSave, id), true)
+      if driver then return fail("You already have a round in " .. conflict.name .. " in the week of " .. dates.weekStart(date) .. ".") end
     end
     if not write(nextSave) then return false end
   end
@@ -393,13 +486,11 @@ function M.signContract(options)
   if slot ~= 1 and slot ~= 2 then return fail("Choose a driver seat.") end
   local secondSeat = hasSecondSeat(series)
   if slot == 2 and not secondSeat then return fail("This series only runs the first driver in each car.") end
-  local entry
-  for _, candidate in ipairs(series.definition.roster) do
-    if candidate.id == options.entryId then entry = candidate; break end
-  end
+  local entry = findEntry(series, options.entryId)
   if not entry then return fail("Choose a car in this series.") end
-  if driver.id == career.playerId and (entry.id ~= "player" or slot ~= 1) then
-    return fail("Your career contract must use the first driver's seat in the player car.")
+  local human = driver.id == career.playerId
+  if human and slot ~= 1 then
+    return fail("Choose the first-driver seat in the car you want to drive.")
   end
   if options.term ~= "season" and options.term ~= "round" then return fail("Choose a season or one-round contract.") end
   local firstUnopened = #series.rounds + 1
@@ -414,14 +505,17 @@ function M.signContract(options)
     if seatContract(save, series, index, entry.id, slot) then
       return fail("That seat already has a contract for round " .. index .. ".")
     end
-    if driver.id ~= career.playerId and entry.id == "player" and slot == 1 and canDrive(save, series, index) then
+    if human and playerContract(save, series, index) then
+      return fail("You already have a driving contract for round " .. index .. ".")
+    end
+    if not human and slot == 1 and entry.id == playerEntry(save, series, index) then
       return fail("Choose another seat or clear the default driving series.")
     end
-    if driverInRoster(effectiveRoster(save, series, index), driver.id, entry.id, secondSeat) then
+    if not human and driverInRoster(effectiveRoster(save, series, index), driver.id, entry.id, secondSeat) then
       return fail(driver.name .. " is already entered in another car for round " .. index .. ".")
     end
     local conflict = clashOnCalendar(save, driver.id, date, series.id)
-    if conflict then return fail(driver.name .. " already has a round in " .. conflict.name .. " on " .. date .. ".") end
+    if conflict then return fail(driver.name .. " already has a round in " .. conflict.name .. " in the week of " .. dates.weekStart(date) .. ".") end
   end
 
   local nextSave = deepcopy(save)
@@ -434,6 +528,64 @@ function M.signContract(options)
   viewedId, viewedSeason = series.id, nil
   message = driver.name .. " signed with " .. entry.team .. " for " .. series.name .. "."
   return true
+end
+
+local function releaseCutoff(series, contract)
+  if contract.season ~= seasonNumber(series) or contract.releasedFromRound then return end
+  local first = math.max(#series.rounds + 1, contract.firstRound)
+  if first <= contract.lastRound then return first end
+end
+
+local function nextRegularRelease(series)
+  if #series.rounds < #series.dates then return seasonNumber(series), #series.rounds + 1 end
+  return seasonNumber(series) + 1, 1
+end
+
+local function regularRelease(state, seriesId, entryId, driverId)
+  for _, release in ipairs(state.releases or {}) do
+    if release.seriesId == seriesId and release.entryId == entryId and release.driverId == driverId then return release end
+  end
+end
+
+function M.releaseDriver(options)
+  if loadError then return false end
+  if type(options) ~= "table" then return fail("Choose a driver to release.") end
+  local nextSave = deepcopy(save)
+  if options.contractId then
+    for _, contract in ipairs(nextSave.contracts or {}) do
+      if contract.id == options.contractId then
+        local series = find(nextSave, contract.seriesId)
+        local first = releaseCutoff(series, contract)
+        if not first then return fail("This contract has no unopened rounds left.") end
+        contract.releasedFromRound = first
+        if not write(nextSave) then return false end
+        local driver = career.findDriver(save, contract.driverId)
+        message = driver.name .. " released from " .. series.name .. " effective round " .. first .. "."
+        return true
+      end
+    end
+    return fail("Choose a current contract.")
+  end
+
+  local series = find(nextSave, options.seriesId)
+  local slot = tonumber(options.slot)
+  if not series or slot ~= 1 and slot ~= 2 or slot == 2 and not hasSecondSeat(series) then
+    return fail("Choose a regular driver's seat.")
+  end
+  local driverId = options.driverId
+  local fromSeason, fromRound = nextRegularRelease(series)
+  for _, entry in ipairs(career.roster(series, 1)) do
+    if entry.id == options.entryId and entry["driver" .. slot .. "Id"] == driverId then
+      if regularRelease(nextSave, series.id, entry.id, driverId) then return fail("This driver has already been released.") end
+      nextSave.releases = nextSave.releases or {}
+      nextSave.releases[#nextSave.releases + 1] = {seriesId = series.id, entryId = entry.id, driverId = driverId,
+        fromSeason = fromSeason, fromRound = fromRound}
+      if not write(nextSave) then return false end
+      message = entry["driver" .. slot] .. " released by " .. entry.team .. " effective Season " .. fromSeason .. ", Round " .. fromRound .. "."
+      return true
+    end
+  end
+  return fail("Choose the regular driver assigned to this seat.")
 end
 
 function M.renewSeason(options)
@@ -467,8 +619,9 @@ function M.renewSeason(options)
   updated.season, updated.dates, updated.rounds = season + 1, newDates, {}
   for index, date in ipairs(newDates) do updated.definition.rounds[index].date = date end
   if nextSave.open and nextSave.open.id == series.id then nextSave.open = nil end
-  local driver, date = existingCommitment(nextSave, updated)
-  if driver then return fail(driver.name .. " already has a guest contract on " .. date .. ". Choose a different first round date.") end
+  local driver, conflict, date = existingCommitment(nextSave, updated)
+  if driver then return fail(driver.name .. " already has a round in " .. conflict.name .. " in the week of "
+    .. dates.weekStart(date) .. ". Choose a different first round date.") end
   if not write(nextSave) then return false end
   viewedId, viewedSeason = series.id, nil
   message = series.name .. " · Season " .. updated.season .. " starts " .. newDates[1] .. "."
@@ -633,32 +786,59 @@ local function summarize(series, state, canManage)
     canPlayRound = canManage and due and round.playerReserved, canSimulateRound = canManage and due}
 end
 
-local function contractViews(state)
+local function contractViews(state, canManage)
   local contracts = {}
   for _, contract in ipairs(state.contracts or {}) do
     local series = find(state, contract.seriesId)
     local calendar = getSeason(series, contract.season)
-    local target
-    for _, entry in ipairs(series.definition.roster) do
-      if entry.id == contract.entryId then target = entry; break end
-    end
+    local target = findEntry(series, contract.entryId)
     local item = deepcopy(contract)
     local driver = career.findDriver(state, contract.driverId)
     local last = calendar.rounds[contract.lastRound]
     item.driverName, item.seriesName, item.team = driver.name, series.name, target.team
     item.firstDate, item.lastDate = calendar.dates[contract.firstRound], calendar.dates[contract.lastRound]
-    item.status = last and last.sessionIndex > #series.definition.sessions and "complete"
+    item.releaseDate = contract.releasedFromRound and calendar.dates[contract.releasedFromRound]
+    item.canRelease = canManage and releaseCutoff(series, contract) ~= nil
+    item.status = contract.releasedFromRound and "released"
+      or last and last.sessionIndex > #series.definition.sessions and "complete"
       or state.date and state.date >= item.firstDate and "active" or "scheduled"
     contracts[#contracts + 1] = item
   end
   return contracts
 end
 
+local function regularSeatViews(state)
+  local regularSeats, releases = {}, {}
+  for _, series in ipairs(state.series) do
+    local season, fromRound = nextRegularRelease(series)
+    local slots = hasSecondSeat(series) and 2 or 1
+    for _, entry in ipairs(career.roster(series, 1)) do
+      for slot = 1, slots do
+        local id = entry["driver" .. slot .. "Id"]
+        if slot == 1 or id ~= entry.driver1Id then
+          local release = regularRelease(state, series.id, entry.id, id)
+          local seat = {seriesId = series.id, seriesName = series.name, entryId = entry.id, slot = slot, driverId = id,
+            driverName = entry["driver" .. slot], team = entry.team, carNumber = entry.carNumber}
+          if release then
+            seat.fromSeason, seat.fromRound = release.fromSeason, release.fromRound
+            releases[#releases + 1] = seat
+          else
+            seat.season, seat.fromRound = season, fromRound
+            regularSeats[#regularSeats + 1] = seat
+          end
+        end
+      end
+    end
+  end
+  return regularSeats, releases
+end
+
 function M.getState(isBusy)
   local entries, calendar, pendingPlayerRounds = {}, {}, {}
   local viewed = find(save, viewedId) or find(save, save.playerSeriesId) or save.series[1]
   local canManage = not isBusy and not loadError
-  local contracts = contractViews(save)
+  local contracts = contractViews(save, canManage)
+  local regularSeats, releases = regularSeatViews(save)
   local detail
   for index, series in ipairs(save.series) do
     local summary = summarize(series, save, canManage)
@@ -677,13 +857,24 @@ function M.getState(isBusy)
       detail.canRenew = canManage and summary.complete
       detail.contractRounds = {}
       for roundIndex = #series.rounds + 1, #series.dates do
-        detail.contractRounds[#detail.contractRounds + 1] = withRound(series, roundIndex)
+        local round = withRound(series, roundIndex)
+        local conflict = clashOnCalendar(save, career.playerId, round.date, series.id)
+        round.weekStart = dates.weekStart(round.date)
+        if playerContract(save, series, roundIndex) then
+          round.playerConflict = "You already have a driving contract for this round."
+        elseif conflict then
+          round.playerConflict = "You already have a round in " .. conflict.name .. " in the week of " .. round.weekStart .. "."
+        end
+        detail.contractRounds[#detail.contractRounds + 1] = round
       end
       detail.rounds = {}
       detail.standings = results.standings(series.definition, displayed.rounds, series.id == save.playerSeriesId,
-        career.roster(series, 1, {}, save))
+        career.roster(series, 1))
       detail.teamStandings = results.teamStandings(series.definition, displayed.rounds)
-      if summary.nextRound then detail.nextRoster = effectiveRoster(save, series, summary.nextRound.index) end
+      if summary.nextRound then
+        local stored = series.rounds[summary.nextRound.index]
+        detail.nextRoster = stored and stored.roster or plannedRoster(save, series, summary.nextRound.index)
+      end
       for roundIndex in ipairs(displayed.dates) do
         local item = withRound(series, roundIndex, displayed)
         local stored = displayed.rounds[roundIndex]
@@ -696,7 +887,7 @@ function M.getState(isBusy)
         item.contracts = {}
         for _, contract in ipairs(contracts) do
           if contract.seriesId == series.id and contract.season == item.season
-              and roundIndex >= contract.firstRound and roundIndex <= contract.lastRound then
+              and career.coversRound(contract, roundIndex) then
             item.contracts[#item.contracts + 1] = contract
           end
         end
@@ -724,7 +915,8 @@ function M.getState(isBusy)
   return {date = save.date, nextDate = nextDate(save), series = entries, calendar = calendar,
     playerSeriesId = save.playerSeriesId, selectedId = save.open and save.open.id, viewId = viewed and viewed.id,
     detail = detail, pendingPlayerRounds = pendingPlayerRounds, canAdvance = canManage and canAdvance(save),
-    career = {playerId = career.playerId, profiles = career.getProfiles(save), contracts = contracts},
+    career = {playerId = career.playerId, profiles = career.getProfiles(save), contracts = contracts,
+      regularSeats = regularSeats, releases = releases},
     canOpen = detail ~= nil and detail.canPlayRound,
     canSimulate = detail ~= nil and detail.canSimulateRound, canManage = canManage, message = message}
 end

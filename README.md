@@ -45,7 +45,9 @@ In **Series**, use **Advance calendar** to simulate each AI round due on the nex
 
 ### Driver careers and seasons
 
-Open **Series → Driver career** to browse the shared driver profiles and book a seat. A contract covers one round or the remaining rounds of a season. Select a driver from another roster to book a guest drive, such as an open-wheel driver filling an endurance seat. A player guest drive reserves that round on the shared calendar while your default driving series stays selected. A round can include several races. Contracts are tied to a season, a car and a seat.
+Open **Series → Driver career** to browse profiles and book a seat, or select **Book guest drive** on a championship's next free round. Choose a team's first seat to drive its car. A contract covers one round or the remaining rounds of a season. Guest drives keep your default series selected. Book before the calendar simulates the round. New bookings check for conflicts across series from Monday to Sunday.
+
+Select a driver to end a signed deal or release them from their regular seat. Opened weekends keep their lineups and past results. Ending a guest deal restores the regular driver for future rounds. Releasing a regular driver brings in a reserve until a replacement signs, and the released driver remains available to sign elsewhere.
 
 Driver profiles carry results across series and seasons. Measured pace compares drivers who set live times in the same session. Lap consistency uses recorded valid laps, and clean-session rate uses recorded steward decisions. The profile separates those measurements from the stable AI traits used for simulated pace, consistency, wet-weather ability and reliability.
 

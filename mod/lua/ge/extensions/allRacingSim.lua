@@ -288,6 +288,7 @@ end
 
 function M.editSeries(payload) return libraryAction("series", series.edit, decodePayload(payload)) end
 function M.signSeriesContract(payload) return libraryAction("series", series.signContract, decodePayload(payload)) end
+function M.releaseSeriesDriver(payload) return libraryAction("series", series.releaseDriver, decodePayload(payload)) end
 function M.renewSeriesSeason(payload) return libraryAction("series", series.renewSeason, decodePayload(payload)) end
 function M.viewSeriesSeason(payload) return libraryAction("series", series.viewSeason, decodePayload(payload)) end
 function M.setPlayerSeries(id) return libraryAction("series", series.setPlayer, id) end

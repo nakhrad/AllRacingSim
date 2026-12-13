@@ -37,6 +37,16 @@ function M.format(day)
   return string.format("%04d-%02d-%02d", low, month, inYear)
 end
 
+function M.weekKey(date)
+  local day = M.parse(date)
+  return day and math.floor((day - 1) / 7) or nil
+end
+
+function M.weekStart(date)
+  local week = M.weekKey(date)
+  return week and M.format(week * 7 + 1) or nil
+end
+
 function M.schedule(rounds, firstDate, interval, defaultDate)
   local known, previous = {}, nil
   for index, round in ipairs(rounds) do

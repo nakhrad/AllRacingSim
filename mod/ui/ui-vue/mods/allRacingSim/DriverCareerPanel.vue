@@ -6,7 +6,7 @@
         <span>Driver</span>
         <BngDropdown v-model="driverId" :items="driverChoices" aria-label="Career driver" />
       </div>
-      <p v-if="profile?.homeSeries || profile?.team">{{ [profile.team, profile.homeSeries].filter(Boolean).join(' · ') }}</p>
+      <p v-if="profile?.homeSeries || profile?.team">Career origin · {{ [profile.team, profile.homeSeries].filter(Boolean).join(' · ') }}</p>
 
       <template v-if="profile">
         <template v-if="profile.traits">
@@ -74,10 +74,29 @@
 
     <section class="ars-career-card" aria-labelledby="ars-career-contract-title">
       <h3 id="ars-career-contract-title">Contracts</h3>
+      <template v-if="regularSeats.length">
+        <h4>Regular seats</h4>
+        <div v-for="item in regularSeats" :key="`${item.seriesId}/${item.entryId}/${item.slot}`" class="ars-career-row">
+          <div>
+            <strong>#{{ item.carNumber }} · {{ item.team }}</strong>
+            <small>{{ item.seriesName }} · Seat {{ item.slot }}</small>
+          </div>
+          <BngButton accent="outlined" :disabled="!canChange" @click="requestSeatRelease(item)">Release driver</BngButton>
+        </div>
+      </template>
+      <template v-if="releases.length">
+        <h4>Released seats</h4>
+        <div v-for="item in releases" :key="`${item.seriesId}/${item.entryId}`" class="ars-career-row">
+          <div>
+            <strong>#{{ item.carNumber }} · {{ item.team }}</strong>
+            <small>{{ item.seriesName }} · From Season {{ item.fromSeason }}, Round {{ item.fromRound }}</small>
+          </div>
+        </div>
+      </template>
       <div v-if="contracts.length" class="ars-career-table-wrap">
         <table aria-label="Contracts for selected driver">
           <thead><tr><th scope="col">Series and team</th><th scope="col">Term</th>
-            <th scope="col">Dates</th><th scope="col">Status</th></tr></thead>
+            <th scope="col">Dates</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
           <tbody>
             <tr v-for="contract in contracts" :key="contract.id">
               <th scope="row">
@@ -85,12 +104,36 @@
               </th>
               <td>{{ contract.term === 'season' ? 'Season' : 'One round' }}</td>
               <td>{{ contractDates(contract) }}</td>
-              <td>{{ contractStatuses[contract.status] || contract.status }}</td>
+              <td>
+                {{ contractStatuses[contract.status] || contract.status }}
+                <small v-if="contract.releasedFromRound">
+                  From Round {{ contract.releasedFromRound }}<template v-if="contract.releaseDate"> · {{ displayDate(contract.releaseDate) }}</template>
+                </small>
+              </td>
+              <td>
+                <BngButton v-if="contract.canRelease" accent="outlined" :disabled="!canChange"
+                  @click="requestContractRelease(contract)">End contract</BngButton>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-else>No contracts for this driver.</p>
+      <p v-else>No signed contracts for this driver.</p>
+
+      <div v-if="pendingRelease" class="ars-career-confirm" aria-labelledby="ars-career-release-title">
+        <h4 id="ars-career-release-title">
+          {{ pendingRelease.regular ? 'Release driver from their regular seat?' : 'End this contract?' }}
+        </h4>
+        <p>{{ profile.name }} · {{ pendingRelease.team }} · {{ pendingRelease.seriesName }}</p>
+        <p v-if="pendingRelease.regular">
+          A reserve takes the seat from Season {{ pendingRelease.season }}, Round {{ pendingRelease.fromRound }} until a new driver signs.
+        </p>
+        <p v-else>The contract ends before its next unopened round.</p>
+        <div class="ars-career-actions">
+          <BngButton :disabled="!canChange" @click="releaseDriver">Confirm release</BngButton>
+          <BngButton accent="outlined" @click="pendingRelease = null">Cancel</BngButton>
+        </div>
+      </div>
 
       <h4>Sign a contract</h4>
       <div class="ars-career-form">
@@ -113,6 +156,8 @@
         </div>
       </div>
       <p v-if="!roundChoices.length">This series has no unopened rounds in its current season.</p>
+      <p v-else-if="bookingConflict" role="status">{{ bookingConflict }}</p>
+      <p v-else-if="isPlayer && term === 'round'">A guest drive reserves Monday to Sunday. Keep your default series and book a free week.</p>
       <div>
         <BngButton :disabled="!canSign" @click="signContract">Sign contract</BngButton>
       </div>
@@ -129,6 +174,7 @@ const props = defineProps({
   championships: Array,
   detail: Object,
   canChange: Boolean,
+  preferredRound: Number,
 })
 const emit = defineEmits(["action"])
 const playerId = computed(() => props.career?.playerId || "career-player")
@@ -136,33 +182,46 @@ const driverId = ref("")
 const term = ref("round")
 const round = ref(null)
 const seat = ref("")
+const pendingRelease = ref(null)
 const terms = [{ value: "round", label: "One round" }, { value: "season", label: "Rest of season" }]
-const contractStatuses = { scheduled: "Scheduled", active: "Active", complete: "Complete" }
+const contractStatuses = { scheduled: "Scheduled", active: "Active", complete: "Complete", released: "Released" }
 const disciplineLabels = { formula: "Formula", gt: "GT", endurance: "Endurance", stock: "Stock car",
   karting: "Karting", rally: "Rally", raid: "Rally raid", custom: "Custom" }
 const list = value => Array.isArray(value) ? value : []
 const profiles = computed(() => list(props.career?.profiles))
 const profile = computed(() => profiles.value.find(item => item.id === driverId.value))
+const isPlayer = computed(() => driverId.value === playerId.value)
 const driverChoices = computed(() => profiles.value.map(item => ({
   value: item.id, label: item.homeSeries ? `${item.name} · ${item.homeSeries}` : item.name,
 })))
 const seriesChoices = computed(() => list(props.championships).map(item => ({ value: item.id, label: item.name })))
 const dueChampionships = computed(() => list(props.championships).filter(item => item.canPlayRound))
-const roundChoices = computed(() => list(props.detail?.contractRounds).map(item => ({
-  value: item.index, label: `${item.index} · ${item.name} · ${displayDate(item.date)}`,
-})))
+const contractRounds = computed(() => list(props.detail?.contractRounds))
+const roundChoices = computed(() => contractRounds.value.map(item => {
+  const label = `${item.index} · ${item.name} · ${displayDate(item.date)}`
+  const availability = item.playerConflict ? "Booked week" : "Free week"
+  return { value: item.index, label: isPlayer.value ? `${label} · ${availability}` : label }
+}))
+const bookingConflict = computed(() => {
+  if (!isPlayer.value) return null
+  const selected = term.value === "season" ? contractRounds.value.find(item => item.playerConflict)
+    : contractRounds.value.find(item => item.index === round.value)
+  return selected?.playerConflict
+})
 const slots = computed(() => props.detail?.hasSecondSeat === false ? [1] : [1, 2])
 const seats = computed(() => list(props.detail?.roster).flatMap(entry => slots.value.map(slot => ({
-  slot, entryId: entry.id, team: entry.team, carNumber: entry.carNumber, occupant: slot === 1 ? entry.driver1 : entry.driver2,
-}))).filter(item => driverId.value !== playerId.value || item.entryId === "player" && item.slot === 1))
+  slot, entryId: entry.id, team: entry.team, carNumber: entry.carNumber,
+}))).filter(item => !isPlayer.value || item.slot === 1))
 const seatValue = item => `${item.entryId}/${item.slot}`
 const seatChoices = computed(() => seats.value.map(item => ({
-  value: seatValue(item), label: `#${item.carNumber} · ${item.team} · Seat ${item.slot} · ${item.occupant}`,
+  value: seatValue(item), label: `#${item.carNumber} · ${item.team} · Seat ${item.slot}`,
 })))
 const chosenSeat = computed(() => seats.value.find(item => seatValue(item) === seat.value))
-const canSign = computed(() => props.canChange && profile.value && props.detail?.id && roundChoices.value.length
+const canSign = computed(() => props.canChange && profile.value && props.detail?.id && roundChoices.value.length && !bookingConflict.value
   && chosenSeat.value && (term.value === "season" || round.value !== null))
 const contracts = computed(() => list(props.career?.contracts).filter(item => item.driverId === driverId.value))
+const regularSeats = computed(() => list(props.career?.regularSeats).filter(item => item.driverId === driverId.value))
+const releases = computed(() => list(props.career?.releases).filter(item => item.driverId === driverId.value))
 const stats = computed(() => profile.value?.stats)
 const disciplines = computed(() => list(profile.value?.disciplines).filter(item => item.stats?.sessions > 0))
 const metrics = computed(() => [
@@ -185,15 +244,26 @@ watch(driverChoices, choices => {
   }
 }, { immediate: true })
 watch(roundChoices, choices => {
-  if (!choices.some(item => item.value === round.value)) round.value = choices[0]?.value ?? null
+  if (!choices.some(item => item.value === round.value)) round.value = defaultRound()
 }, { immediate: true })
 watch(seatChoices, choices => {
   if (!choices.some(item => item.value === seat.value)) seat.value = choices[0]?.value ?? ""
 }, { immediate: true })
 watch(() => props.detail?.id, () => {
-  round.value = roundChoices.value[0]?.value ?? null
+  round.value = defaultRound()
   seat.value = seatChoices.value[0]?.value ?? ""
 })
+watch(driverId, () => {
+  pendingRelease.value = null
+  round.value = defaultRound()
+})
+
+function defaultRound() {
+  const rounds = contractRounds.value
+  return (rounds.find(item => item.index === props.preferredRound)
+    ?? rounds.find(item => !isPlayer.value || !item.playerConflict)
+    ?? rounds[0])?.index ?? null
+}
 
 function chooseSeries(id) {
   if (id !== props.detail?.id) emit("action", "view", id)
@@ -203,6 +273,21 @@ function signContract() {
   if (!canSign.value) return
   emit("action", "contract", { seriesId: props.detail.id, driverId: driverId.value, term: term.value,
     round: term.value === "round" ? round.value : undefined, entryId: chosenSeat.value.entryId, slot: chosenSeat.value.slot })
+}
+
+function requestSeatRelease(item) {
+  const { seriesId, entryId, slot, driverId } = item
+  pendingRelease.value = { ...item, regular: true, request: { seriesId, entryId, slot, driverId } }
+}
+
+function requestContractRelease(contract) {
+  pendingRelease.value = { ...contract, request: { contractId: contract.id } }
+}
+
+function releaseDriver() {
+  if (!props.canChange || !pendingRelease.value) return
+  emit("action", "releaseDriver", pendingRelease.value.request)
+  pendingRelease.value = null
 }
 
 function displayDate(value) {
@@ -240,6 +325,8 @@ function contractDates(contract) {
 .ars-career-stats { margin: 0; }
 .ars-career-stats dd { font-weight: 650; color: var(--ars-accent); }
 .ars-career-row { justify-content: space-between; border-top: 1px solid var(--ars-line); padding-top: 0.65rem; }
+.ars-career-confirm { display: grid; gap: 0.45rem; border: 1px solid var(--ars-line); padding: 0.75rem; border-radius: 0.4rem; }
+.ars-career-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .ars-career-table-wrap { overflow-x: auto; }
 .ars-career table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .ars-career :is(th, td) { padding: 0.4rem; border-top: 1px solid var(--ars-line); text-align: start; }

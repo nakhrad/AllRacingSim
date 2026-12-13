@@ -246,7 +246,7 @@ local function describe(weekend, index)
 end
 
 local function customGrid(weekend, race)
-  local roster, ranked, byId, included, rows = weekend.custom.roster, {}, {}, {}, {}
+  local roster, ranked, byId, byOriginalId, included, rows = weekend.custom.roster, {}, {}, {}, {}, {}
   local mode = race.grid
   if mode and mode ~= "roster" then
     local fromRace = mode == "previous" or mode == "reversePrevious"
@@ -260,7 +260,10 @@ local function customGrid(weekend, race)
       end
     end
   end
-  for _, entry in ipairs(roster) do byId[entry.id] = entry end
+  for _, entry in ipairs(roster) do
+    byId[entry.id] = entry
+    byOriginalId[entry.originalEntryId or entry.id] = entry
+  end
   local function add(entry, previous)
     rows[#rows + 1] = {id = entry.id, name = driverFor(entry, race.driver), reliefDriverName = driverFor(entry, 3 - race.driver),
       driverId = race.driver == 2 and entry.driver2Id or entry.driver1Id,
@@ -273,7 +276,10 @@ local function customGrid(weekend, race)
     local row = ranked[(mode == "qualifying" or mode == "previous") and index or #ranked + 1 - index]
     add(byId[row.id], row)
   end
-  for _, entry in ipairs(roster) do if not included[entry.id] then add(entry) end end
+  for _, slot in ipairs(roster) do
+    local entry = byOriginalId[slot.id]
+    if not included[entry.id] then add(entry) end
+  end
   return rows
 end
 
