@@ -16,13 +16,20 @@
         <div role="status">
           <strong>{{ flag.label }}</strong>
           <span v-if="flag.sector" class="ars-timing-flag-sector"> · {{ flag.sector }}</span>
-          <p v-if="flag.message">{{ flag.message }}</p>
+          <p v-if="flag.message && !(radio?.source === 'flag' && radio.text === flag.message)">{{ flag.message }}</p>
         </div>
         <div v-if="flag.speedLimit || flag.countdown" class="ars-timing-flag-data">
           <span v-if="flag.speedLimit">{{ flag.speedLimit }} km/h limit</span>
           <span v-if="flag.countdown">{{ flag.countdown }} remaining</span>
         </div>
       </div>
+    </div>
+
+    <div v-if="hud" role="status" :class="{ 'ars-timing-radio': radio }">
+      <template v-if="radio">
+        <strong>Race engineer</strong>
+        <p>{{ radio.text }}</p>
+      </template>
     </div>
 
     <dl>
@@ -103,12 +110,12 @@
         <dd>+{{ roundedSeconds(live.penaltySeconds) }} s</dd>
       </div>
     </dl>
-    <p v-if="live.pitMessage" class="ars-timing-note">{{ live.pitMessage }}</p>
+    <p v-if="live.pitMessage && !(radio?.source === 'pit' && radio.text === live.pitMessage)" class="ars-timing-note">{{ live.pitMessage }}</p>
     <p v-if="live.trackLimitsUnavailable" class="ars-timing-note">Track limits are unavailable on this layout.</p>
     <p v-if="!live.recovery && live.repair?.message" class="ars-timing-note" :data-repair="live.repair.severity">
       {{ live.repair.message }}
     </p>
-    <p v-if="live.recovery" class="ars-timing-note" role="status">{{ live.recovery.message }}</p>
+    <p v-if="live.recovery && radio?.source !== 'recovery'" class="ars-timing-note" role="status">{{ live.recovery.message }}</p>
     <p v-if="latestPenalty" class="ars-timing-note ars-timing-penalty">
       {{ latestPenalty.label || latestPenalty.code }}<template v-if="latestPenalty.lap"> · Lap {{ latestPenalty.lap }}</template>
     </p>
@@ -119,7 +126,8 @@
 </template>
 
 <script setup>
-import { computed } from "vue"
+import { computed, onUnmounted, ref, watch } from "vue"
+import { getEngineerCall } from "./engineerRadio.js"
 import { formatTime } from "./formatTime.js"
 import { formatClock, formatPitWindow, phaseLabel } from "./weekendDisplay.js"
 
@@ -169,6 +177,33 @@ const flag = computed(() => {
     countdown: Number.isFinite(active.remainingSeconds) ? formatClock(active.remainingSeconds) : null,
   }
 })
+
+const radio = ref(null)
+let radioTimer
+
+function clearRadio() {
+  clearTimeout(radioTimer)
+  radio.value = null
+}
+
+watch([() => props.live, flag, () => props.session?.id, () => props.hud],
+  ([live, activeFlag, sessionId, hud], [previous, priorFlag, previousSessionId]) => {
+    if (!hud) return
+    if (!previous || sessionId !== previousSessionId || live.spectatorId || live.phase === "loading") {
+      clearRadio()
+      return
+    }
+    if (radio.value?.source === "flag" && radio.value.text !== activeFlag?.message
+        || radio.value?.source === "pit" && radio.value.text !== live.pitMessage
+        || radio.value?.source === "recovery" && radio.value.text !== live.recovery?.message) clearRadio()
+
+    const next = getEngineerCall({ ...previous, flag: priorFlag }, { ...live, flag: activeFlag }, props.session)
+    if (!next || (radio.value && (next.text === radio.value.text || next.priority < radio.value.priority))) return
+    clearRadio()
+    radio.value = next
+    radioTimer = setTimeout(clearRadio, 8000)
+  })
+onUnmounted(clearRadio)
 
 const pitWindow = computed(() => props.session?.mandatoryService !== false && formatPitWindow(
   props.live.pitWindowOpenSeconds ?? props.session?.pitWindowOpenSeconds,
@@ -281,6 +316,14 @@ function roundedSeconds(value) {
   gap: 0.1rem 0.6rem;
   margin-top: 0.18rem;
 }
+.ars-timing-radio {
+  border-inline-start: 2px solid var(--ars-accent, #9febcb);
+  background: rgba(159, 235, 203, 0.08);
+  margin-block-end: 0.55rem;
+  padding: 0.4rem 0.55rem;
+}
+.ars-timing-radio strong { color: var(--ars-accent, #9febcb); font-size: 0.85em; }
+.ars-timing-radio p { margin: 0.12rem 0 0; }
 .ars-timing dl { margin: 0; }
 .ars-timing dd { margin: 0.1rem 0 0; }
 .ars-timing-note { margin: 0.45rem 0 0; }

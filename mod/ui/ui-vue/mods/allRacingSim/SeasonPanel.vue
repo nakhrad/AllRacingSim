@@ -22,10 +22,9 @@
       </div>
       <BngButton v-if="season.canAdvance" :disabled="!canManage || busy" @click="perform('advance')">Advance to next round</BngButton>
       <BngButton v-else-if="!season.selected" :disabled="!canManage || busy" @click="perform('open')">Open round</BngButton>
-      <div v-else class="ars-season-round-actions">
-        <BngButton v-if="readySession" :disabled="!canManage || busy" @click="perform('drive')">Start {{ readySession.label }}</BngButton>
-        <BngButton accent="outlined" @click="perform('viewRound')">View round weekend</BngButton>
-      </div>
+      <BngButton v-else :accent="readySession ? 'main' : 'outlined'" @click="perform('viewRound')">
+        {{ readySession ? 'Driver briefing' : 'View round weekend' }}
+      </BngButton>
     </div>
 
     <template v-if="season.exists || calendar.length">
@@ -359,11 +358,6 @@ function perform(action) {
 </script>
 
 <style scoped>
-.ars-season-round-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
 .ars-season {
   padding: clamp(1.2rem, 2.6vw, 2rem);
   border: 1px solid var(--ars-line);

@@ -243,7 +243,7 @@ local function finishLap(s, race, id, endTime)
     local priorFinish = s.laps[id][#s.laps[id]]
     local nativeLap = #driver.historicTimes
     local validTime = not s.redCrossed[id] and not s.trackInvalid[id][nativeLap] and lastLap.lapTime or nil
-    s.laps[id][#s.laps[id] + 1] = {lapTime = validTime, elapsed = raceTime,
+    s.laps[id][#s.laps[id] + 1] = {lapTime = validTime, rawTime = lastLap.lapTime, elapsed = raceTime,
       stintTime = priorFinish and raceTime - priorFinish.elapsed or lastLap.lapTime, nativeLap = nativeLap}
     if validTime and validTime > 0 then
       local best = s.bestLap[id]
@@ -1259,6 +1259,11 @@ local function finishedPosition(s, id)
   return position
 end
 
+local function driverLap(lap, number)
+  if not lap or not lap.rawTime or lap.rawTime <= 0 then return nil end
+  return {number = number, timeMs = math.floor(lap.rawTime * 1000 + 0.5), invalid = lap.lapTime == nil}
+end
+
 function M.getState()
   local s = session
   if not s then return nil end
@@ -1350,6 +1355,7 @@ function M.getState()
     flag = {code = "chequered", label = "Chequered flag", message = text}
   end
   local best = s.bestLap[s.playerId]
+  local laps = s.laps[s.playerId]
   local position = driver.placement and driver.placement > 0 and driver.placement or nil
   if s.playerFinishAt then position = finishedPosition(s, s.playerId) end
 
@@ -1360,7 +1366,8 @@ function M.getState()
     lapCount = s.lapCount,
     remainingSeconds = s.timeLimited and math.max(0, s.durationSeconds - raceElapsed) or nil,
     bestLapMs = best and math.floor(best * 1000 + 0.5) or nil,
-    completedLaps = #s.laps[s.playerId],
+    completedLaps = #laps,
+    latestDriverLap = driverLap(laps[#laps], #laps),
     trackLimitsUnavailable = s.trackRules.enabled ~= false and not s.trackLimits,
     formationLap = not s.startAt and s.formationLaps > 1
       and math.min(s.formationLaps, (s.formationCompleted[s.playerId] or 0) + 1) or nil,
@@ -1439,10 +1446,17 @@ function M.result()
     row.vehicleId, row.finishAt = nil, nil
   end
 
+  local driverLaps = {}
+  for number, lap in ipairs(s.laps[s.playerId]) do
+    driverLaps[#driverLaps + 1] = driverLap(lap, number)
+  end
+
   return deepcopy({
     service = s.service,
     lapCount = s.lapCount,
     completedLaps = #s.laps[s.playerId],
+    driverLaps = driverLaps,
+    startPosition = s.startAt and s.playerGridIndex or nil,
     bestLapMs = s.bestLap[s.playerId] and math.floor(s.bestLap[s.playerId] * 1000 + 0.5) or nil,
     leaderLaps = leaderLaps(s),
     elapsedMs = math.floor(elapsed(s) * 1000 + 0.5),

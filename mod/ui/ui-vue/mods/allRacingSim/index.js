@@ -10,6 +10,12 @@ const route = {
   component: Paddock,
   meta: { luaRoute: { title: "AllRacingSim", backTarget: "menu.others" } },
 }
+const debriefRoute = {
+  ...route,
+  name: "menu.allRacingSimDebrief",
+  path: "/all-racing-sim-debrief",
+  props: { initialPage: "weekend" },
+}
 const vehiclePickerRoute = {
   name: "menu.allRacingSimVehiclePicker",
   path: "/all-racing-sim-vehicle-picker",
@@ -43,7 +49,7 @@ function addMainMenuButton(addButton) {
 
 export async function onLoad() {
   const { lua, events } = useBridge()
-  const routes = [route, vehiclePickerRoute]
+  const routes = [route, debriefRoute, vehiclePickerRoute]
   window.bngRoutes.add([{ path: sourceId, routes }])
   const registration = await lua.extensions.ui_router_routeManager.registerModRoutes(sourceId,
     routes.map(({ name, path, meta }) => ({ name, path, meta })))

@@ -107,11 +107,11 @@ function M.recordTrackLimit(s, driver, event, revision)
     return
   end
 
-  s.invalid[index] = true
-  if s.validLaps then
-    s.validLaps[index] = nil
-    if s.bestLapIndex == index then selectBestLap(s) end
-  end
+  s.trackDeletedLaps[index] = true
+  local recorded = s.driverLaps[index]
+  if recorded then recorded.invalid = true end
+  s.validLaps[index] = nil
+  if s.bestLapIndex == index then selectBestLap(s) end
   local cut = event.gain ~= nil
   local penalty = {
     code = cut and "CORNER_CUT" or "TRACK_LIMITS", label = cut and "Corner cutting" or "Track limits",
@@ -171,6 +171,8 @@ function M.start(race, vehicle, spec)
     pitCorridor = pitCorridor(),
     restartedLaps = {},
     invalid = {},
+    trackDeletedLaps = {},
+    driverLaps = {},
     validLaps = {},
     penalties = {},
     visitPenalties = {},
@@ -252,13 +254,16 @@ function M.timing(s, driver)
     local lapTime = s.restartedLaps[index] and lap.endTime - beginTime or lap.lapTime
     if s.firstExitAt and beginTime and beginTime >= s.firstExitAt and beginTime < s.closeAt
         and not s.invalid[index] and lapTime > 0 then
-      local deletion = s.deletions[s.nextDeletion]
+      local ms = math.floor(lapTime * 1000 + 0.5)
+      local recorded = {number = index, timeMs = ms, invalid = s.trackDeletedLaps[index] == true}
+      s.driverLaps[index], s.latestDriverLap = recorded, recorded
+      local deletion = not recorded.invalid and s.deletions[s.nextDeletion]
       if deletion and lap.endTime >= deletion.at then
         for _, penalty in ipairs(deletion.penalties) do penalty.lap = index end
         s.nextDeletion = s.nextDeletion + 1
+        recorded.invalid = true
         announce("Lap deleted | Pit-lane infringement.")
-      else
-        local ms = math.floor(lapTime * 1000 + 0.5)
+      elseif not recorded.invalid then
         local setMs = math.max(0, math.floor((lap.endTime - s.releaseAt) * 1000 + 0.5))
         s.validLaps[index] = {ms = ms, setMs = setMs}
         if not s.bestLapMs or ms < s.bestLapMs then
@@ -271,11 +276,19 @@ function M.timing(s, driver)
   return elapsed, s.bestLapMs, s.bestLapSetMs
 end
 
+function M.getDriverLaps(s)
+  local laps = {}
+  for _, lap in pairs(s.driverLaps) do laps[#laps + 1] = lap end
+  table.sort(laps, function(a, b) return a.number < b.number end)
+  return laps
+end
+
 function M.recoverToPit(s, vehicle, driver)
   -- The interrupted lap is discarded. The next rolling start reuses its slot.
   -- BeamNG's lap duration otherwise carries the time since the previous stint's last lap.
   s.restartLap = #driver.historicTimes + 1
   s.invalid[s.restartLap] = nil
+  s.trackDeletedLaps[s.restartLap] = nil
   s.restartedLaps[s.restartLap] = nil
   s.previous = vehicle:getPosition()
   s.inPit = true

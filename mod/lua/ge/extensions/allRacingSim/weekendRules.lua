@@ -419,8 +419,10 @@ function M.getState(weekend)
   local descriptors = {}
   for index = 1, #(weekend.custom and weekend.custom.sessions or schedule) do descriptors[index] = describe(weekend, index) end
   local stageOverall, stageOverallComplete = M.getStageOverall(weekend)
+  local driver = (weekend.custom and weekend.custom.roster or field)[1]
   return {format = weekend.format, sessionIndex = weekend.sessionIndex, current = current, schedule = descriptors,
     sessions = sessions, latest = sessions[#sessions], complete = current == nil, standings = standings(weekend, stageOverall),
+    driverEntry = current and {name = current.startingDriver, team = driver.team, carNumber = driver.carNumber},
     stageOverall = stageOverall, stageOverallComplete = stageOverallComplete,
     grid = getGrid(weekend, current)}
 end
@@ -640,11 +642,15 @@ function M.resolve(weekend, outcome)
   local nextWeekend = copy(weekend)
   local player = playerRow(rows)
   local scoredLapTarget = positive(outcome.lapCount) and whole(outcome.lapCount) and outcome.lapCount or spec.lapCount
+  local driven = outcome.status ~= "skipped" and outcome.wasSimulated ~= true
+  local startPosition = driven and spec.kind == "race" and outcome.startPosition
   local weather = spec.weather
   if weather then weather.application = copy(outcome.weatherApplication) end
   nextWeekend.sessions[weekend.sessionIndex] = {id = spec.id, label = spec.label, kind = spec.kind,
     status = outcome.status, classification = rows, player = player, reason = outcome.reason,
-    stagePoints = spec.stagePoints,
+    driverLaps = driven and type(outcome.driverLaps) == "table" and #outcome.driverLaps > 0 and copy(outcome.driverLaps) or nil,
+    startPosition = whole(startPosition) and startPosition >= 1 and startPosition <= #rows and startPosition or nil,
+    trackName = driven and outcome.trackName or nil, stagePoints = spec.stagePoints,
     simulated = outcome.status ~= "finished" or outcome.wasSimulated == true, minimumLaps = threshold, weather = weather,
     start = spec.start, lapCount = scoredLapTarget, minDistanceKm = spec.minDistanceKm, lapLengthKm = spec.lapLengthKm,
     lapsAfterTimeLimit = spec.lapsAfterTimeLimit,

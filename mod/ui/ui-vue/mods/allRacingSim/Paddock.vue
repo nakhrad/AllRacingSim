@@ -136,7 +136,7 @@ import WeekendPanel from "./WeekendPanel.vue"
 import { formatDate, formatTime } from "./formatTime.js"
 import { clearVehiclePickerDraft, getVehiclePickerDraft } from "./creatorVehicleSelection.js"
 
-const props = defineProps({ compact: Boolean })
+const props = defineProps({ compact: Boolean, initialPage: String })
 const { lua, events } = useBridge()
 const stateEvent = "AllRacingSimState"
 const practiceEvent = "AllRacingSimPracticeState"
@@ -147,7 +147,7 @@ const practice = ref(null)
 const weekend = ref(null)
 const season = ref(null)
 const paddock = ref(null)
-const page = ref("championship")
+const page = ref(props.initialPage || "championship")
 const busy = ref(false)
 const error = ref("")
 const requestedSession = ref(null)
@@ -242,7 +242,7 @@ function startLabel(session) {
 
 function receiveState(payload) {
   if (!payload || typeof payload.status !== "string") return false
-  if (!state.value && !props.compact) {
+  if (!state.value && !props.compact && !props.initialPage) {
     if (getVehiclePickerDraft()) page.value = "creator"
     else if (payload.series?.series?.length) page.value = "series"
     else if (payload.creator?.selectedId) page.value = "creator"
@@ -440,10 +440,6 @@ async function runSeriesAction(action, value) {
 
 async function runSeasonAction(action, format) {
   if (action === "viewRound") return openPage("weekend")
-  if (action === "drive") {
-    openPage("weekend")
-    return runWeekendAction("start")
-  }
 
   let expression
   switch (action) {

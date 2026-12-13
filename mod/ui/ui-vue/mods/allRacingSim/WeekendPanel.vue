@@ -7,19 +7,50 @@
           <template v-if="weekend.creatorRound">Round {{ weekend.creatorRound.number }} · {{ weekend.creatorRound.name }} · </template>
           {{ weekend.track || 'Hirochi Raceway' }}<template v-if="roundDate"> · {{ roundDate }}</template>
         </p>
-        <p v-if="currentWeather">{{ weekend.active ? 'Weather' : 'Forecast' }} · {{ currentWeather }}</p>
-        <template v-if="currentStart && !weekend.active">
+        <p v-if="currentWeather && weekend.active">Weather · {{ currentWeather }}</p>
+      </div>
+      <span v-if="formatLabel" class="ars-weekend-format">{{ formatLabel }}</span>
+    </header>
+
+    <DriverDebrief v-if="!compact && !weekend.active && selectedResult" :result="selectedResult" />
+
+    <section v-if="!compact && current && !weekend.active" class="ars-driver-briefing" aria-labelledby="ars-briefing-title">
+      <h3 id="ars-briefing-title">{{ current.label }} briefing</h3>
+      <dl class="ars-briefing-facts">
+        <div v-if="current.startingDriver">
+          <dt>Assigned driver</dt>
+          <dd>{{ weekend.driverEntry?.name ?? current.startingDriver }}<template v-if="weekend.driverEntry?.carNumber"> · #{{ weekend.driverEntry.carNumber }}</template></dd>
+          <dd v-if="weekend.driverEntry?.team" class="ars-briefing-team">{{ weekend.driverEntry.team }}</dd>
+        </div>
+        <div v-if="currentLength"><dt>Session length</dt><dd>{{ currentLength }}</dd></div>
+        <div v-if="currentWeather"><dt>Forecast</dt><dd>{{ currentWeather }}</dd></div>
+        <div v-if="current.playerGridPosition">
+          <dt>Grid</dt>
+          <dd>P{{ current.playerGridPosition }}<template v-if="current.practicePermission"> · Practice exemption</template></dd>
+        </div>
+        <div v-if="pitLimit"><dt>Pit limit</dt><dd>{{ pitLimit }} km/h</dd></div>
+        <div v-if="pitWindowLabel"><dt>Mandatory pit window</dt><dd>{{ pitWindowLabel }}</dd></div>
+      </dl>
+      <div class="ars-briefing-instructions">
+        <template v-if="currentStart">
           <p>{{ currentStart.instructions }}</p>
-          <p v-if="currentFormation">{{ currentFormation.instructions }}
+          <p v-if="currentFormation">
+            {{ currentFormation.instructions }}
             <template v-if="currentFormation.value === 'grid' && current.formationLaps > 1 && current.lapCount">
               Each formation lap after the first reduces the race by one lap.
             </template>
           </p>
           <p v-if="currentRollingRelease">{{ currentRollingRelease.instructions }}</p>
+          <p v-if="pitWindowLabel">Change all four tires during the pit window<template v-if="current.driverChange !== false">
+            and hand over to {{ current.reliefDriver || 'your teammate' }} in the same stop</template>.</p>
+        </template>
+        <p v-else-if="current.stagePoints">Complete one timed run. Your result counts toward the stage overall.</p>
+        <template v-else>
+          <p v-if="weekend.pitFeatures !== false">Leave your box and wait for green at pit exit. The first lap is your out-lap.</p>
+          <p v-if="current.kind === 'qualifying'">Set a clean timed lap for any race that uses this qualifying result.</p>
         </template>
       </div>
-      <span v-if="formatLabel" class="ars-weekend-format">{{ formatLabel }}</span>
-    </header>
+    </section>
 
     <div v-if="canStart || canSkip" class="ars-weekend-actions ars-weekend-launch">
       <template v-if="confirmAction === 'skip'">
@@ -89,9 +120,6 @@
     </div>
 
     <WeekendTiming v-if="race" :live="race" :session="current" />
-    <p v-else-if="pitWindowLabel && current?.kind === 'race'" class="ars-weekend-note">
-      Pit window {{ pitWindowLabel }}. Change all four tires<template v-if="current.driverChange !== false"> and swap drivers in the same stop</template>.
-    </p>
     <PracticeReadout v-if="compact && current?.kind === 'practice' && practice?.active" class="ars-weekend-practice" :practice="practice" />
 
     <p v-if="message" class="ars-weekend-message" :class="{ 'ars-weekend-error': error }" role="status">{{ message }}</p>
@@ -163,12 +191,13 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue"
+import { computed, ref, watch } from "vue"
 import { BngButton } from "@/common/components/base"
+import DriverDebrief from "./DriverDebrief.vue"
 import PracticeReadout from "./PracticeReadout.vue"
 import WeekendTiming from "./WeekendTiming.vue"
 import { formatTime } from "./formatTime.js"
-import { formatClock, formatPitWindow, formatWeather, formationSafetyCarProcedure, raceLengthLabel,
+import { formatPitWindow, formatWeather, formationSafetyCarProcedure, raceLengthLabel,
   raceStartProcedure, rollingReleaseProcedure } from "./weekendDisplay.js"
 
 const props = defineProps({
@@ -192,6 +221,7 @@ const formats = [
 const completed = computed(() => Array.isArray(props.weekend.sessions) ? props.weekend.sessions : [])
 const schedule = computed(() => Array.isArray(props.weekend.schedule) ? props.weekend.schedule : [])
 const current = computed(() => props.weekend.current)
+const currentLength = computed(() => raceLengthLabel(current.value))
 const currentWeather = computed(() => formatWeather(current.value?.weather))
 const currentStart = computed(() => current.value?.kind === "race" && raceStartProcedure(current.value.start, current.value.formationLaps))
 const currentFormation = computed(() => {
@@ -216,11 +246,12 @@ const selectedFormat = computed({
   set: value => { selection.value = value },
 })
 const selectedResult = computed(() => completed.value.find(session => session.id === selectedSession.value) || completed.value.at(-1))
+watch(() => completed.value.at(-1)?.id, () => { selectedSession.value = null })
 const formatLabel = computed(() => formats.find(format => format.id === props.weekend.format)?.label)
 const race = computed(() => props.weekend.live)
 const spectatorCars = computed(() => Array.isArray(props.weekend.spectatorCars)
   ? props.weekend.spectatorCars.filter(car => Number.isSafeInteger(car.vehicleId) && car.vehicleId > 0) : [])
-const message = computed(() => props.error || props.weekend.message || (canStart.value ? "Resume your saved weekend with the next session." : null))
+const message = computed(() => props.error || props.weekend.message)
 const hasWeekend = computed(() => Boolean(props.weekend.exists))
 const canConfigure = computed(() => !props.compact && props.canManage && !props.weekend.active
   && !props.weekend.seasonRound && props.weekend.canCreate !== false)
@@ -235,6 +266,8 @@ const recoveryPrompt = computed(() => {
 })
 const pitWindowLabel = computed(() => current.value?.mandatoryService !== false
   && formatPitWindow(current.value?.pitWindowOpenSeconds, current.value?.pitWindowCloseSeconds))
+const pitLimit = computed(() => props.weekend.pitFeatures === false || props.weekend.startUnavailable || current.value?.stagePoints
+  ? null : current.value?.pitSpeedKph ?? current.value?.raceRules?.pit?.speedKph ?? 50)
 const tables = computed(() => {
   const data = []
   if (Array.isArray(race.value?.practiceOrder) && race.value.practiceOrder.length) {
@@ -324,6 +357,28 @@ function perform(action, value) {
 
 .ars-weekend-header p,
 .ars-weekend-actions p { margin: 0.3rem 0 0; }
+
+.ars-driver-briefing {
+  margin-block-start: 0.9rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--ars-line);
+  border-radius: 0.4rem;
+}
+
+.ars-driver-briefing h3 { margin: 0; color: var(--ars-accent); font-size: 1.12rem; }
+
+.ars-briefing-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1.45rem;
+  margin: 0.65rem 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ars-briefing-facts dt,
+.ars-briefing-team { color: var(--ars-subtle); font-size: 0.83rem; }
+.ars-briefing-facts dd { margin: 0; }
+.ars-briefing-instructions p { margin: 0.2rem 0 0; }
 
 .ars-weekend-format,
 .ars-weekend-header p,

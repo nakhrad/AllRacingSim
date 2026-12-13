@@ -1,6 +1,6 @@
 {
   "name": "AllRacingSim Weekend Timing",
-  "description": "Shows the GT Sprint weekend clock, track state, pit service and crew on track.",
+  "description": "Shows session timing, flags, pit and recovery status, and race engineer messages.",
   "author": "AllRacingSim",
   "version": "0.4",
   "directive": "allRacingSimWeekend",

@@ -185,6 +185,7 @@ function M.getState()
       report.pitWindowCloseSeconds = live.session.mandatoryService ~= false and live.session.pitWindowCloseSeconds or nil
       state.live = report
     else
+      local timing = live.timedPit or live.genericTiming
       state.live = {
         phase = live.phase,
         durationSeconds = live.session.durationSeconds,
@@ -195,7 +196,8 @@ function M.getState()
         completedLaps = live.completedLaps,
         trackLimitsUnavailable = live.race ~= nil and live.trackLimitsEnabled and not live.trackLimits,
         flag = live.timedPit and timedPit.getFlag(live.timedPit, live.phase == "returning" and "chequered" or live.phase),
-        penalties = (live.timedPit or live.genericTiming) and (live.timedPit or live.genericTiming).penalties
+        penalties = timing and timing.penalties,
+        latestDriverLap = timing and timing.latestDriverLap
       }
       if live.phase == "returning" then
         local pitReturn = practiceGrid.getReturnStatus(live.practiceGrid) or {parked = 0, total = 0}
@@ -406,7 +408,8 @@ function M.startSession()
     session.roster = roster
   end
   live = {missionId = mission.id, session = session, phase = "loading", elapsed = 0, completedLaps = 0, loadingTime = 0,
-    generic = generic, nativeLaps = nativeLaps, stage = nativeLaps == 1, gridSlots = gridLayout and gridLayout.gridSlots}
+    generic = generic, nativeLaps = nativeLaps, stage = nativeLaps == 1, gridSlots = gridLayout and gridLayout.gridSlots,
+    trackName = layout and layout.name or "Hirochi Raceway · Short Course"}
   publish("Loading " .. session.label .. ".")
   if season.isSelected() then publishSeason() end
   if getCurrentLevelIdentifier() == mission.startTrigger.level then
@@ -502,16 +505,19 @@ local function result(status, reason)
     end
   elseif live.timedPit then
     outcome.penalties = live.timedPit.penalties
+    outcome.driverLaps = timedPit.getDriverLaps(live.timedPit)
     if live.practiceGrid then
       local simulateRemaining = status == "retired" and live.elapsed < live.session.durationSeconds
       outcome.opponents = practiceGrid.getResults(live.practiceGrid, simulateRemaining)
     end
   elseif live.genericTiming then
     outcome.penalties = live.genericTiming.penalties
+    outcome.driverLaps = live.fallbackDriverLap and {live.fallbackDriverLap} or timedPit.getDriverLaps(live.genericTiming)
   end
   outcome.status = status
   outcome.reason = outcome.reason or reason
   outcome.sessionId = live.session.id
+  outcome.trackName = live.trackName
   outcome.completedLaps = outcome.completedLaps or live.completedLaps
   outcome.bestLapMs = outcome.bestLapMs or live.bestLapMs
   outcome.bestLapSetMs = outcome.bestLapSetMs or live.bestLapSetMs
@@ -720,7 +726,8 @@ function M.onRaceStarted(race, vehicle)
   else
     live.genericTiming = {race = race, kind = live.session.kind, driverName = live.session.startingDriver,
       releaseAt = race.time, firstExitAt = race.time, closeAt = race.time + live.session.durationSeconds,
-      penalties = {}, restartedLaps = {}, invalid = {}, validLaps = {}, deletions = {}, nextDeletion = 1, checkedLaps = 0}
+      penalties = {}, restartedLaps = {}, invalid = {}, trackDeletedLaps = {}, driverLaps = {}, validLaps = {},
+      deletions = {}, nextDeletion = 1, checkedLaps = 0}
   end
   if live.session.kind ~= "race" then
     live.trackLimitsEnabled = not live.session.raceRules or live.session.raceRules.trackLimits.enabled
@@ -757,10 +764,11 @@ function M.onAttempt(attempt, mission)
       local best = type(data.bestLap) == "number" and data.bestLap > 0 and data.bestLap or data.time
       live.bestLapMs, live.bestLapSetMs = math.floor(best * 1000 + 0.5), math.floor(data.time * 1000 + 0.5)
       live.elapsed, live.completedLaps = data.time, 1
+      live.fallbackDriverLap = {number = 1, timeMs = live.bestLapMs, invalid = false}
     end
     finishWeekendSession("finished")
   elseif live.race and (not data or attempt.dnf or type(data.time) ~= "number" or data.time <= 0) then
-    if not playerHasFinished() then commit(result("retired", "Car retired. Remaining session simulated.")) end
+    if not playerHasFinished() then finishWeekendSession("retired", "Car retired. Remaining session simulated.") end
   end
 end
 
@@ -979,7 +987,7 @@ function M.update(dtReal, dtSim)
     if getMissionFilename() == "" and currentRoute and currentRoute.resolved.name == "menu"
         and not router.isNavigationProtected() then
       returningToPaddock = false
-      router.navigate("menu.allRacingSim")
+      router.navigate("menu.allRacingSimDebrief")
     end
     return
   end
