@@ -61,6 +61,14 @@
         <dt>Best lap</dt>
         <dd>{{ formatTime(live.bestLapMs) }}</dd>
       </div>
+      <div v-if="!live.timedStage && lastLap?.timeMs > 0">
+        <dt>Last timed lap</dt>
+        <dd>
+          {{ formatTime(lastLap.timeMs) }}
+          <span v-if="lastLap.invalid" class="ars-timing-penalty"> · Invalid</span>
+          <template v-else-if="lastLapGap > 0"> · +{{ (lastLapGap / 1000).toFixed(3) }} s</template>
+        </dd>
+      </div>
       <div v-if="live.watching">
         <dt>Watching</dt>
         <dd>{{ live.watching }}</dd>
@@ -225,6 +233,8 @@ const repairTimer = computed(() => {
 const tires = computed(() => Array.isArray(props.live.tires)
   ? props.live.tires.filter(tire => Number.isFinite(tire.temperatureC)) : [])
 const latestPenalty = computed(() => Array.isArray(props.live.penalties) ? props.live.penalties.at(-1) : null)
+const lastLap = computed(() => props.live.latestDriverLap)
+const lastLapGap = computed(() => lastLap.value && props.live.bestLapMs > 0 ? lastLap.value.timeMs - props.live.bestLapMs : null)
 
 function roundedSeconds(value) {
   return Math.round(value * 100) / 100
