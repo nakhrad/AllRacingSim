@@ -547,6 +547,29 @@ local function regularRelease(state, seriesId, entryId, driverId)
   end
 end
 
+local function restoredSeatConflict(state, series, contract, first)
+  local secondSeat = hasSecondSeat(series)
+  local driverField = "driver" .. contract.slot
+  for index = first, contract.lastRound do
+    local roster = plannedRoster(state, series, index)
+    for _, entry in ipairs(roster) do
+      local driverId = entry[driverField .. "Id"]
+      if entry.id == contract.entryId and driverId ~= contract.driverId then
+        if driverInRoster(roster, driverId, entry.id, secondSeat) then
+          return entry[driverField] .. " already has another seat for round " .. index .. ". Release their regular seat first."
+        end
+        local date = series.dates[index]
+        local conflict = clashOnCalendar(state, driverId, date, series.id)
+        if conflict then
+          return entry[driverField] .. " already has a round in " .. conflict.name .. " in the week of " .. dates.weekStart(date)
+            .. ". Release their regular seat or other booking first."
+        end
+        break
+      end
+    end
+  end
+end
+
 function M.releaseDriver(options)
   if loadError then return false end
   if type(options) ~= "table" then return fail("Choose a driver to release.") end
@@ -558,6 +581,8 @@ function M.releaseDriver(options)
         local first = releaseCutoff(series, contract)
         if not first then return fail("This contract has no unopened rounds left.") end
         contract.releasedFromRound = first
+        local conflict = restoredSeatConflict(nextSave, series, contract, first)
+        if conflict then return fail(conflict) end
         if not write(nextSave) then return false end
         local driver = career.findDriver(save, contract.driverId)
         message = driver.name .. " released from " .. series.name .. " effective round " .. first .. "."
