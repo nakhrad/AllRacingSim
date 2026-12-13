@@ -704,6 +704,7 @@ function M.onRaceStarted(race, vehicle)
       mandatoryService = session.mandatoryService,
       driverChange = session.driverChange,
       fieldSize = session.roster and #session.roster or 4,
+      careerFamily = session.careerFamily,
       generic = live.generic,
       raceRules = session.raceRules,
       safetyCar = session.safetyCar,

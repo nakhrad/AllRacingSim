@@ -9,6 +9,7 @@ local rollingFormation = require("/lua/ge/extensions/allRacingSim/rollingFormati
 local safetyCar = require("/lua/ge/extensions/allRacingSim/safetyCar")
 local trackLimits = require("/lua/ge/extensions/allRacingSim/trackLimits")
 local teamPits = require("/lua/ge/extensions/allRacingSim/teamPits")
+local career = require("/lua/ge/extensions/allRacingSim/driverCareer")
 
 local finishWindowSeconds = 180
 local returnWindowSeconds = 180
@@ -386,6 +387,7 @@ function M.start(race, player, options)
     pitRules = pitRules,
     pitSpeedKph = pitRules.speedKph or 50,
     trackRules = sports.trackLimits or {},
+    careerFamily = options.careerFamily,
     pitOpenSeconds = options.pitOpenSeconds or 1500,
     pitCloseSeconds = options.pitCloseSeconds or 2100,
     driverName = options.driverName or "You",
@@ -406,6 +408,7 @@ function M.start(race, player, options)
     gridParked = {},
     redCrossed = {},
     aiLimits = {},
+    activeDriverIds = {},
     aiPitPenalties = {},
     trackInvalid = {},
     trackOffences = {},
@@ -1154,11 +1157,23 @@ function M.update(dt, recoveringPlayer)
       if pit and pit.retireReason and not finish then s.retired[id] = pit.retireReason end
       if pit and pit.active then
         s.aiLimits[id] = nil -- Pit routing owns the car until it rejoins.
+        s.activeDriverIds[id] = nil
       elseif not s.retired[id] then
         if finish and (s.generic or finish.returnStatus == "returning") then
           capAi(s, id, cooldownLimitKph)
         elseif not finish then
           capAi(s, id, not s.checkeredAt and s.control.caps[id] or nil)
+          local entry = s.entries[id]
+          local relief = pit and pit.service and pit.service.driverChanged
+          local driverId = entry and (relief and entry.reliefDriverId or entry.driverId)
+          if s.careerFamily and driverId and driverId ~= s.activeDriverIds[id] then
+            local vehicle = getObjectByID(id)
+            if vehicle then
+              local aggression = 0.66 + career.traits(driverId, s.careerFamily).pace * 0.002
+              vehicle:queueLuaCommand(string.format("ai.setAggression(%.3f)", aggression))
+              s.activeDriverIds[id] = driverId
+            end
+          end
         end
       end
     end

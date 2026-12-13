@@ -12,7 +12,16 @@
       {{ error || series.message }}
     </p>
 
-    <section v-if="championships.length" class="ars-series-card" aria-labelledby="ars-series-calendar-title">
+    <nav v-if="championships.length" class="ars-series-actions" aria-label="Shared calendar views">
+      <BngButton :accent="page === 'calendar' ? 'main' : 'outlined'" :aria-pressed="page === 'calendar'"
+        @click="page = 'calendar'">Championships</BngButton>
+      <BngButton :accent="page === 'career' ? 'main' : 'outlined'" :aria-pressed="page === 'career'"
+        @click="page = 'career'">Driver career</BngButton>
+    </nav>
+    <DriverCareerPanel v-if="!showChampionships" :career="series.career" :championships="championships"
+      :detail="detail" :can-change="canChange" @action="perform" />
+
+    <section v-if="showChampionships && championships.length" class="ars-series-card" aria-labelledby="ars-series-calendar-title">
       <div class="ars-series-header">
         <div>
           <h3 id="ars-series-calendar-title">Shared calendar</h3>
@@ -24,11 +33,11 @@
         <BngButton :disabled="!canChange || !series.canAdvance" @click="perform('advance')">Advance calendar</BngButton>
       </div>
       <div class="ars-series-field">
-        <span>Drive in</span>
+        <span>Default driving series</span>
         <BngDropdown :model-value="series.playerSeriesId || noSeries" :items="playerChoices"
-          :disabled="!canChange" aria-label="Series to drive in" @update:model-value="choosePlayer" />
+          :disabled="!canChange" aria-label="Default driving series" @update:model-value="choosePlayer" />
       </div>
-      <p v-if="pendingPlayerRound">Open or simulate the due round in {{ player.name }} to advance the calendar.</p>
+      <p v-if="pendingPlayerRound">Complete or simulate your due rounds to advance the calendar.</p>
       <details v-if="calendar.length" class="ars-series-details">
         <summary>Upcoming rounds across series</summary>
         <div class="ars-series-table-wrap">
@@ -38,7 +47,7 @@
               <tr v-for="round in calendar" :key="round.seriesId + '-' + round.index">
                 <td>{{ displayDate(round.date) }}</td>
                 <td>{{ round.seriesName || championshipById(round.seriesId)?.name }}</td>
-                <td>{{ round.index }} · {{ round.name }}</td>
+                <td>{{ round.index }} · {{ round.name }}<small v-if="round.playerReserved" class="ars-series-highlight">Your round</small></td>
               </tr>
             </tbody>
           </table>
@@ -46,15 +55,16 @@
       </details>
     </section>
 
-    <div class="ars-series-grid">
+    <div v-if="showChampionships" class="ars-series-grid">
       <section class="ars-series-card" aria-labelledby="ars-series-list-title">
         <h3 id="ars-series-list-title">Championships</h3>
         <div v-for="item in championships" :key="item.id" class="ars-series-entry">
           <div>
             <strong>{{ item.name }}</strong>
-            <small>{{ divisionLabel(item) }}</small>
+            <small>Season {{ item.season || 1 }} · {{ divisionLabel(item) }}</small>
             <small>{{ item.completedRounds ?? 0 }} / {{ item.roundCount }} rounds</small>
-            <small v-if="item.id === series.playerSeriesId" class="ars-series-highlight">Player series</small>
+            <small v-if="item.id === series.playerSeriesId" class="ars-series-highlight">Default driving series</small>
+            <small v-if="item.canPlayRound" class="ars-series-highlight">Your round is ready</small>
             <small v-if="item.complete">Season complete</small>
             <small v-else-if="item.nextRound?.date || item.nextDate">{{ displayDate(item.nextRound?.date || item.nextDate) }}</small>
           </div>
@@ -90,23 +100,38 @@
       </section>
     </div>
 
-    <section v-if="detail" class="ars-series-card" aria-labelledby="ars-series-detail-title">
+    <section v-if="showChampionships && detail" class="ars-series-card" aria-labelledby="ars-series-detail-title">
       <header class="ars-series-header">
         <div>
           <h3 id="ars-series-detail-title">{{ detail.name }}</h3>
-          <p>{{ divisionLabel(detail) }}</p>
+          <p>Season {{ displayedSeason }} · {{ divisionLabel(detail) }}</p>
         </div>
-        <div v-if="detail.nextRound" class="ars-series-actions">
-          <BngButton v-if="detail.id === series.playerSeriesId" :disabled="!canChange || !series.canOpen"
+        <div v-if="!viewingArchive && detail.nextRound" class="ars-series-actions">
+          <BngButton v-if="detail.canPlayRound || detail.id === series.playerSeriesId" :disabled="!canChange || !series.canOpen"
             @click="perform('open', detail.id)">{{ detail.id === series.selectedId ? 'View open round' : 'Open round' }}</BngButton>
           <BngButton v-if="series.canSimulate" accent="outlined" :disabled="!canChange" @click="perform('simulate', detail.id)">
             Simulate round
           </BngButton>
         </div>
       </header>
-      <p v-if="detail.nextRound">
+      <div v-if="seasonChoices.length > 1" class="ars-series-field">
+        <span>Season results</span>
+        <BngDropdown :model-value="displayedSeason" :items="seasonChoices" aria-label="Season results"
+          :disabled="busy" @update:model-value="chooseSeason" />
+      </div>
+      <p v-if="!viewingArchive && detail.nextRound">
         Round {{ detail.nextRound.index }} · {{ detail.nextRound.name }} · {{ displayDate(detail.nextRound.date) }}
       </p>
+      <details v-if="detail.canRenew && !viewingArchive" class="ars-series-details">
+        <summary>Schedule next season</summary>
+        <div class="ars-series-form">
+          <BngInput v-model="renewDate" label="Opening date (optional)" placeholder="YYYY-MM-DD"
+            :maxlength="10" :disabled="!canChange" :show-external-button="false" />
+          <div class="ars-series-actions">
+            <BngButton :disabled="!canChange" @click="renewSeason">Schedule season {{ displayedSeason + 1 }}</BngButton>
+          </div>
+        </div>
+      </details>
       <details class="ars-series-details">
         <summary>Edit series name and division</summary>
         <div class="ars-series-form">
@@ -132,6 +157,9 @@
             <small>{{ displayDate(round.date) }} · {{ roundStatus(round) }}</small>
           </summary>
           <p v-if="!round.complete && formatWeather(round.forecast)">Next session forecast · {{ formatWeather(round.forecast) }}</p>
+          <ul v-if="round.contracts?.length" class="ars-series-contracts" aria-label="Contracted drivers">
+            <li v-for="contract in round.contracts" :key="contract.id">{{ contract.driverName }} · {{ contract.team }}</li>
+          </ul>
           <p v-if="!round.sessions?.length">Results appear as sessions finish.</p>
           <div v-if="round.stageOverall?.length" class="ars-series-session ars-series-table-wrap">
             <h4>{{ round.stageOverallComplete ? 'Stage overall' : 'Provisional stage overall' }}</h4>
@@ -225,6 +253,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from "vue"
 import { BngButton, BngDropdown, BngInput } from "@/common/components/base"
+import DriverCareerPanel from "./DriverCareerPanel.vue"
 import { formatTime } from "./formatTime.js"
 import { formatWeather, raceLengthLabel, raceStartProcedure } from "./weekendDisplay.js"
 
@@ -246,19 +275,26 @@ const tabs = [
 ]
 const setup = reactive({ templateId: "", name: "", parentId: noSeries, startDate: "", roundIntervalDays: 28 })
 const edit = reactive({ name: "", parentId: noSeries })
+const page = ref("calendar")
 const view = ref("calendar")
+const renewDate = ref("")
 const list = value => Array.isArray(value) ? value : []
 const championships = computed(() => list(props.series.series))
+const showChampionships = computed(() => page.value === "calendar" || !championships.value.length)
 const detail = computed(() => props.series.detail)
 const canChange = computed(() => props.canManage && !props.busy && props.series.canManage !== false)
 const championshipById = id => championships.value.find(item => item.id === id)
-const player = computed(() => championshipById(props.series.playerSeriesId))
-const pendingPlayerRound = computed(() => player.value?.nextRound?.date
-  && player.value.nextRound.date <= props.series.date && !props.series.canAdvance)
+const pendingPlayerRound = computed(() => !props.series.canAdvance && list(props.series.pendingPlayerRounds).length > 0)
+const displayedSeason = computed(() => detail.value?.viewedSeason || detail.value?.season || 1)
+const viewingArchive = computed(() => displayedSeason.value < (detail.value?.season || 1))
+const seasonChoices = computed(() => list(detail.value?.seasons).map(number => ({
+  value: number,
+  label: number === detail.value.season ? `Season ${number} · Current` : `Season ${number}`,
+})))
 const templates = computed(() => list(props.templates))
 const templateChoices = computed(() => templates.value.map(event => ({ value: event.id, label: event.name })))
 const seriesChoice = item => ({ value: item.id, label: item.name })
-const playerChoices = computed(() => [{ value: noSeries, label: "Simulate all series" }, ...championships.value.map(seriesChoice)])
+const playerChoices = computed(() => [{ value: noSeries, label: "No default series" }, ...championships.value.map(seriesChoice)])
 const parentChoices = computed(() => [independent, ...championships.value.map(seriesChoice)])
 const editParentChoices = computed(() => [independent, ...championships.value.filter(canBeParent).map(seriesChoice)])
 const hasChanges = computed(() => edit.name.trim() !== detail.value?.name || (edit.parentId === noSeries ? "" : edit.parentId) !== (detail.value?.parentId || ""))
@@ -267,7 +303,7 @@ const calendar = computed(() => {
     : championships.value.flatMap(item => item.nextRound ? [{ ...item.nextRound, seriesId: item.id }] : [])
   return rounds.filter(round => !round.complete && round.date).sort((a, b) => a.date.localeCompare(b.date))
 })
-const roster = computed(() => list(detail.value?.roster))
+const roster = computed(() => list((viewingArchive.value ? null : detail.value?.nextRoster) || detail.value?.roster))
 const standings = computed(() => list(view.value === "drivers" ? detail.value?.standings : detail.value?.teamStandings))
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" })
 
@@ -279,6 +315,7 @@ watch(() => [detail.value?.id, detail.value?.name, detail.value?.parentId], ([id
   edit.parentId = parentId || noSeries
   if (id !== previous?.[0]) view.value = "calendar"
 }, { immediate: true })
+watch([() => detail.value?.id, () => detail.value?.season], () => { renewDate.value = "" })
 
 function perform(action, value) {
   emit("action", action, value)
@@ -292,6 +329,14 @@ function chooseTemplate(id) {
 
 function choosePlayer(id) {
   perform("player", id === noSeries ? "" : id)
+}
+
+function chooseSeason(season) {
+  perform("viewSeason", { id: detail.value.id, season })
+}
+
+function renewSeason() {
+  perform("renewSeason", { id: detail.value.id, startDate: renewDate.value.trim() || undefined })
 }
 
 function addSeries() {
@@ -337,6 +382,7 @@ function roundStatus(round) {
 }
 
 function driverNames(entry) {
+  if (detail.value?.hasSecondSeat === false || entry.driver1 === entry.driver2) return entry.driver1 || "—"
   return [entry.driver1, entry.driver2].filter(Boolean).join(" / ") || "—"
 }
 </script>
@@ -370,6 +416,7 @@ function driverNames(entry) {
 .ars-series-details summary { cursor: pointer; font-weight: 600; }
 .ars-series-details summary small { display: inline; margin-inline-start: 0.5rem; font-weight: 400; }
 .ars-series-details[open] > :not(summary) { margin-top: 0.75rem; }
+.ars-series-contracts { margin: 0; padding-inline-start: 1.25rem; }
 .ars-series-session { display: grid; gap: 0.5rem; }
 .ars-series-table-wrap { overflow-x: auto; }
 .ars-series table { width: 100%; border-collapse: collapse; }

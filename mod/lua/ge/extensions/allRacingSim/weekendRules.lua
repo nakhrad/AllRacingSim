@@ -2,6 +2,7 @@ local M = {}
 local climate = require("/lua/ge/extensions/allRacingSim/raceClimate")
 local tracks = require("/lua/ge/extensions/allRacingSim/creatorTracks")
 local distance = require("/lua/ge/extensions/allRacingSim/raceDistance")
+local career = require("/lua/ge/extensions/allRacingSim/driverCareer")
 
 -- 2026 GT Sprint, chapter 5. Short format preserves the race's pit-window proportions.
 local formats = {
@@ -51,7 +52,17 @@ function M.stageReferenceMs(spec)
   return 68000 + seed
 end
 
-local function opponentPace(spec, index)
+local function opponentPace(spec, index, entry)
+  local driverId = entry and (spec.driver == 2 and entry.driver2Id or entry.driver1Id)
+  if driverId and spec.careerFamily then
+    local traits = career.traits(driverId, spec.careerFamily)
+    local reference = spec.stagePoints and M.stageReferenceMs(spec) or 79000
+    local pace = 1 + (60 - traits.pace) * 0.0014
+    if spec.weather and (spec.weather.kind == "rain" or spec.weather.kind == "snow") then
+      pace = pace + (60 - traits.wet) * 0.001
+    end
+    return math.floor(reference * pace * M.weatherPaceMultiplier(spec.weather) + 0.5)
+  end
   local reference = spec.stagePoints and M.stageReferenceMs(spec) * (1 + (index - 1) * 0.035)
     or (opponentPaces[spec.id] or opponentPaces.race1)[index]
   local base = math.floor(reference * M.weatherPaceMultiplier(spec.weather) + 0.5)
@@ -90,6 +101,7 @@ local function makeRow(entry, driver)
   local row = copy(entry)
   row.isPlayer = entry.id == "player"
   row.name = driverFor(entry, driver)
+  row.driverId = driver == 2 and entry.driver2Id or entry.driver1Id
   row.points = 0
   return row
 end
@@ -159,6 +171,8 @@ local function describe(weekend, index)
   if format then spec.durationSeconds = format[spec.kind] end
   spec.seasonYear = weekend.seasonYear
   spec.seasonRound = weekend.seasonRound
+  spec.careerSeason = weekend.careerSeason
+  if custom and weekend.careerSeason then spec.careerFamily = career.family(custom) end
   spec.status = index < weekend.sessionIndex and "complete" or (index == weekend.sessionIndex and "current" or "pending")
   local player = custom and custom.roster[1] or field[1]
   spec.startingDriver = driverFor(player, spec.driver)
@@ -249,6 +263,8 @@ local function customGrid(weekend, race)
   for _, entry in ipairs(roster) do byId[entry.id] = entry end
   local function add(entry, previous)
     rows[#rows + 1] = {id = entry.id, name = driverFor(entry, race.driver), reliefDriverName = driverFor(entry, 3 - race.driver),
+      driverId = race.driver == 2 and entry.driver2Id or entry.driver1Id,
+      reliefDriverId = race.driver == 2 and entry.driver1Id or entry.driver2Id,
       team = entry.team, carNumber = entry.carNumber, position = #rows + 1, isPlayer = entry.id == "player",
       bestLapMs = previous and previous.bestLapMs, model = entry.model, config = entry.config}
     included[entry.id] = true
@@ -324,7 +340,7 @@ function M.getStageOverall(weekend, definition)
         for _, result in ipairs(stage.classification) do
           local row = byId[result.id]
           if not row then
-            row = {id = result.id, name = result.name, team = result.team, carNumber = result.carNumber,
+            row = {id = result.id, driverId = result.driverId, name = result.name, team = result.team, carNumber = result.carNumber,
               isPlayer = result.isPlayer, points = 0, completedStages = 0, elapsedMs = 0, penaltyMs = 0,
               times = {}, source = result.source, started = false}
             byId[row.id], rows[#rows + 1] = row, row
@@ -463,7 +479,7 @@ local function timedRows(spec, outcome, custom)
       if spec.stagePoints and input.status == "retired" then row.status = "DNF" end
       row.source = (outcome.wasSimulated or input.simulated) and "simulated" or row.isPlayer and "player" or "live"
     else
-      row.bestLapMs = opponentPace(spec, index - 1)
+      row.bestLapMs = opponentPace(spec, index - 1, entry)
       row.bestLapSetMs = row.bestLapMs * 2 + 5000
       row.status = "CLASSIFIED"
       row.source = "simulated"
@@ -531,7 +547,7 @@ local function raceRows(spec, outcome, eligible, custom)
         row.status = positive(row.elapsedMs) and row.completedLaps > 0 and "CLASSIFIED" or "NC"
       end
     else
-      local pace = opponentPace(spec, index - 1)
+      local pace = opponentPace(spec, index - 1, entry)
       row.completedLaps = math.min(spec.lapCount or math.huge, math.ceil(finish / pace))
       row.elapsedMs = row.completedLaps * pace
       row.bestLapMs = pace - 1750
@@ -539,6 +555,12 @@ local function raceRows(spec, outcome, eligible, custom)
       row.source = "simulated"
     end
     if input then
+      if input.service and input.service.driverChanged == true then
+        local reliefId = spec.driver == 2 and entry.driver1Id or entry.driver2Id
+        if reliefId and reliefId ~= row.driverId then
+          row.reliefDriverId, row.reliefDriverName = reliefId, driverFor(entry, 3 - spec.driver)
+        end
+      end
       local requireService = spec.mandatoryService ~= false and (row.isPlayer or input.serviceRequired == true)
       local mandatoryPenalty = requireService and row.status == "CLASSIFIED" and mandatoryServicePenalty(spec, input.service) or nil
       row.penalty = mandatoryPenalty or input.penalty
@@ -651,6 +673,7 @@ function M.resolve(weekend, outcome)
     driverLaps = driven and type(outcome.driverLaps) == "table" and #outcome.driverLaps > 0 and copy(outcome.driverLaps) or nil,
     startPosition = whole(startPosition) and startPosition >= 1 and startPosition <= #rows and startPosition or nil,
     trackName = driven and outcome.trackName or nil, stagePoints = spec.stagePoints,
+    reliefDriverId = player.reliefDriverId,
     simulated = outcome.status ~= "finished" or outcome.wasSimulated == true, minimumLaps = threshold, weather = weather,
     start = spec.start, lapCount = scoredLapTarget, minDistanceKm = spec.minDistanceKm, lapLengthKm = spec.lapLengthKm,
     lapsAfterTimeLimit = spec.lapsAfterTimeLimit,

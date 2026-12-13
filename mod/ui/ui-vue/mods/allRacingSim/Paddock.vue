@@ -423,6 +423,9 @@ async function runSeriesAction(action, value) {
   switch (action) {
     case "add": method = "addSeries"; argument = JSON.stringify(value); break
     case "edit": method = "editSeries"; argument = JSON.stringify(value); break
+    case "contract": method = "signSeriesContract"; argument = JSON.stringify(value); break
+    case "renewSeason": method = "renewSeriesSeason"; argument = JSON.stringify(value); break
+    case "viewSeason": method = "viewSeriesSeason"; argument = JSON.stringify(value); break
     case "player": method = "setPlayerSeries"; argument = value; break
     case "view": method = "viewSeries"; argument = value; break
     case "advance": method = "advanceSeriesCalendar"; break

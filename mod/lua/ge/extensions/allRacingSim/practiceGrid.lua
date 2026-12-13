@@ -1,4 +1,5 @@
 local M = {}
+local career = require("/lua/ge/extensions/allRacingSim/driverCareer")
 
 local pitLayout = require("/lua/ge/extensions/allRacingSim/pitLayout")
 local teamPits = require("/lua/ge/extensions/allRacingSim/teamPits")
@@ -525,13 +526,16 @@ function M.start(playerRace, session, releaseAt)
   for _, entry in ipairs(session.roster or rules.getRoster()) do
     if entry.id ~= "player" then
       local index = #state.cars
+      local driverId = session.driver == 2 and entry.driver2Id or entry.driver1Id
+      local aggression = driverId and (0.66 + career.traits(driverId, session.careerFamily).pace * 0.002)
+        or (0.72 + index * 0.04)
       local teamPit = teamPits.getRoute(entry.id, index + 1)
       local bay = teamPit and teamPit.bay
       nextToken = nextToken + 1
       state.cars[index + 1] = {id = entry.id, name = session.driver == 2 and entry.driver2 or entry.driver1,
         carNumber = entry.carNumber, team = entry.team, model = entry.model, config = entry.config,
         phase = "IN PITS", releaseAt = releaseAt + index * 2,
-        aggression = 0.72 + index * 0.04, stationary = 0, completedLaps = 0, penalties = {}, invalid = {},
+        aggression = aggression, stationary = 0, completedLaps = 0, penalties = {}, invalid = {},
         garage = bay and bay.number or index + 1, bay = bay, pit = teamPit, token = nextToken,
         pitPace = teamPits.laneSpeedForLimit(pitSpeedKph),
         plannedService = releaseAt + math.min(120 + index * 20, session.durationSeconds * 0.45), nextServiceAt = 0,

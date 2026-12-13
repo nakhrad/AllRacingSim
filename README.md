@@ -41,7 +41,15 @@ After the chequered flag, return to your box, use **Auto-return to pits**, or ch
 3. Adjust session lengths, starting procedures, grid order, pit-stop requirements, classification thresholds, and points. **Sporting rules** controls flags, safety cars, track limits, pit violations, and recovery. Individual sessions can override the applicable rules.
 4. Select **Save event** to run it on its own, or **Add to shared calendar** to run it alongside other championships.
 
-In **Series**, use **Advance calendar** to simulate each AI round due on the next scheduled date. If your selection under **Drive in** has a round that day, choose **Open round** to drive it or **Simulate round** to finish it before advancing. Each championship keeps its own roster, round results, and driver and team standings. Under **Edit series name and division**, choose a **Parent series** to group a championship as a lower division.
+In **Series**, use **Advance calendar** to simulate each AI round due on the next scheduled date. If your default driving series or a guest contract has a round that day, choose **Open round** to drive it or **Simulate round** to finish it before advancing. Each championship keeps its own roster, round results, and driver and team standings. Under **Edit series name and division**, choose a **Parent series** to group a championship as a lower division.
+
+### Driver careers and seasons
+
+Open **Series → Driver career** to browse the shared driver profiles and book a seat. A contract covers one round or the remaining rounds of a season. Select a driver from another roster to book a guest drive, such as an open-wheel driver filling an endurance seat. A player guest drive reserves that round on the shared calendar while your default driving series stays selected. A round can include several races. Contracts are tied to a season, a car and a seat.
+
+Driver profiles carry results across series and seasons. Measured pace compares drivers who set live times in the same session. Lap consistency uses recorded valid laps, and clean-session rate uses recorded steward decisions. The profile separates those measurements from the stable AI traits used for simulated pace, consistency, wet-weather ability and reliability.
+
+Once a series finishes, schedule its next season. The calendar carries forward its round spacing and the same drivers remain available. Earlier seasons keep their own calendars, results and standings. New contracts can be signed for the next season.
 
 ### Tournament templates and sporting rules
 

@@ -2,6 +2,7 @@ local M = {}
 
 local rules = require("/lua/ge/extensions/allRacingSim/weekendRules")
 local distance = require("/lua/ge/extensions/allRacingSim/raceDistance")
+local career = require("/lua/ge/extensions/allRacingSim/driverCareer")
 local generatorModulus = 2147483647
 local finishWindowMs = 180000
 
@@ -29,25 +30,34 @@ local function round(value)
 end
 
 local function pace(entry, spec, seriesKey, driverNumber)
-  local driver = (driverNumber or spec.driver) == 2 and entry.driver2 or entry.driver1
-  local driverKey = seriesKey .. "|driver|" .. entry.id .. "|" .. driver
+  local second = (driverNumber or spec.driver) == 2
+  local driver = second and entry.driver2 or entry.driver1
+  local driverId = second and entry.driver2Id or entry.driver1Id
+  local driverKey = driverId or seriesKey .. "|driver|" .. entry.id .. "|" .. driver
   local carKey = (entry.model or "") .. "|" .. (entry.config or "")
   local venue = spec.trackId or "hirochi-short"
   -- Calibrate the stock circuit separately. Other layouts have a modeled reference pace.
   local reference = venue == "hirochi-short" and 79000 or 68000 + unit(venue) * 28000
   if spec.stagePoints then reference = rules.stageReferenceMs(spec) end
-  local driverPace = (unit(driverKey) - 0.5) * 0.07
+  local traits = driverId and career.traits(driverId, spec.careerFamily)
+  local driverPace = traits and (60 - traits.pace) * 0.0014 or (unit(driverKey) - 0.5) * 0.07
+  if traits and spec.weather and (spec.weather.kind == "rain" or spec.weather.kind == "snow") then
+    driverPace = driverPace + (60 - traits.wet) * 0.001
+  end
   local carPace = (unit(carKey) - 0.5) * 0.025
-  local form = (unit(driverKey .. "|" .. tostring(spec.seasonRound or 1)) - 0.5) * 0.04
-  return reference * (1 + driverPace + carPace + form) * rules.weatherPaceMultiplier(spec.weather)
+  local formKey = driverKey .. "|" .. seriesKey .. "|" .. (spec.seasonRound or 1)
+  local form = (unit(formKey) - 0.5) * (traits and 0.015 or 0.04)
+  local variation = traits and (0.01 + (100 - traits.consistency) * 0.00065) or 0.037
+  local retirementRisk = traits and (0.005 + (100 - traits.reliability) * 0.00045) or 0.015
+  return reference * (1 + driverPace + carPace + form) * rules.weatherPaceMultiplier(spec.weather), variation, retirementRisk
 end
 
 local function timedResult(entry, index, spec, seriesKey, sessionKey)
   local random = stream(sessionKey .. "|" .. entry.id)
-  local reference = pace(entry, spec, seriesKey)
+  local reference, variation = pace(entry, spec, seriesKey)
   local expiry = spec.durationSeconds * 1000
   if spec.stagePoints then
-    local time = round(reference * (0.985 + 0.037 * random()))
+    local time = round(reference * (1 + variation * (random() - 0.4)))
     if time > expiry then
       return {status = "retired", completedLaps = 0, elapsedMs = expiry, simulated = true,
         reason = "Modeled stage time exceeded the time limit."}
@@ -58,7 +68,7 @@ local function timedResult(entry, index, spec, seriesKey, sessionKey)
   local elapsed = round(reference * 0.72 + (index - 1) * 1800)
   local laps, best, bestSet = 0
   while elapsed < expiry do
-    local lap = round(reference * (0.985 + 0.037 * random()))
+    local lap = round(reference * (1 + variation * (random() - 0.4)))
     elapsed, laps = elapsed + lap, laps + 1
     if not best or lap < best then best, bestSet = lap, elapsed end
   end
@@ -68,23 +78,25 @@ end
 
 local function raceEntry(entry, position, spec, seriesKey, sessionKey)
   local random = stream(sessionKey .. "|" .. entry.id)
-  local reference = pace(entry, spec, seriesKey)
+  local reference, variation, retirementRisk = pace(entry, spec, seriesKey)
   local lengthMs = math.min(distance.timeLimitMs(spec), spec.lapCount and spec.lapCount * reference or math.huge)
   local wear = math.min(0.08, lengthMs / 45000000)
-  local retirement = random() < 0.015 + wear and round(lengthMs * (0.18 + 0.7 * random())) or nil
+  local retirement = random() < retirementRisk + wear and round(lengthMs * (0.18 + 0.7 * random())) or nil
   local serviceAt
   if spec.mandatoryService ~= false then
     local window = spec.pitWindowCloseSeconds - spec.pitWindowOpenSeconds
     serviceAt = round((spec.pitWindowOpenSeconds + window * (0.35 + 0.3 * random())) * 1000)
   end
-  local reliefPace = spec.driverChange and pace(entry, spec, seriesKey, 3 - spec.driver) or nil
-  return {id = entry.id, random = random, reference = reference, reliefPace = reliefPace,
+  local reliefPace, reliefVariation
+  if spec.driverChange then reliefPace, reliefVariation = pace(entry, spec, seriesKey, 3 - spec.driver) end
+  return {id = entry.id, random = random, reference = reference, variation = variation,
+    reliefPace = reliefPace, reliefVariation = reliefVariation,
     elapsedMs = (position - 1) * 420, completedLaps = 0, retirement = retirement, serviceAt = serviceAt,
     simulated = true, status = "finished"}
 end
 
 local function nextCrossing(car)
-  car.lapMs = round(car.reference * (1 + car.random() * 0.036))
+  car.lapMs = round(car.reference * (1 + car.random() * car.variation))
   car.crossingAt = car.elapsedMs + car.lapMs
   car.pitting = car.serviceAt ~= nil and not car.service and car.serviceAt < car.crossingAt
   if car.pitting then car.crossingAt = car.crossingAt + 18000 end
@@ -131,6 +143,7 @@ local function simulateRace(weekend, spec, seriesKey, sessionKey)
         first.service = {entrySeconds = first.serviceAt / 1000, fourTiresChanged = true,
           driverChanged = spec.driverChange ~= false}
         first.reference = first.reliefPace or first.reference
+        first.variation = first.reliefVariation or first.variation
       elseif not first.bestLapMs or first.lapMs < first.bestLapMs then
         first.bestLapMs = first.lapMs
       end
@@ -158,7 +171,7 @@ function M.advanceSession(weekend, seriesId)
   if not distance.validTarget(spec) then
     return nil, "The race distance needs a valid lap count."
   end
-  local seriesKey = tostring(seriesId or weekend.custom.name)
+  local seriesKey = tostring(seriesId or weekend.custom.name) .. "|" .. (weekend.careerSeason or 1)
   local sessionKey = seriesKey .. "|" .. tostring(spec.seasonRound or 1) .. "|" .. spec.id
   local results, flagAt, leaderLaps
   if spec.kind == "race" then

@@ -4,6 +4,7 @@
       <div>
         <h2 id="ars-weekend-title">{{ title }}</h2>
         <p>
+          <template v-if="weekend.seriesRound?.season">Season {{ weekend.seriesRound.season }} · </template>
           <template v-if="weekend.creatorRound">Round {{ weekend.creatorRound.number }} · {{ weekend.creatorRound.name }} · </template>
           {{ weekend.track || 'Hirochi Raceway' }}<template v-if="roundDate"> · {{ roundDate }}</template>
         </p>
