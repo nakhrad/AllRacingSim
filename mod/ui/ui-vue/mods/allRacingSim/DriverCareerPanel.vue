@@ -96,7 +96,7 @@
       <div v-if="contracts.length" class="ars-career-table-wrap">
         <table aria-label="Contracts for selected driver">
           <thead><tr><th scope="col">Series and team</th><th scope="col">Term</th>
-            <th scope="col">Dates</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            <th scope="col">Dates</th><th scope="col">Salary</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
           <tbody>
             <tr v-for="contract in contracts" :key="contract.id">
               <th scope="row">
@@ -105,10 +105,18 @@
               <td>{{ contract.term === 'season' ? 'Season' : 'One round' }}</td>
               <td>{{ contractDates(contract) }}</td>
               <td>
+                <template v-if="contract.salaryPerRound > 0">
+                  {{ displayCredits(contract.salaryPerRound) }} / round
+                  <small v-if="contract.earnedSalary > 0">{{ displayCredits(contract.earnedSalary) }} earned</small>
+                </template>
+                <template v-else>—</template>
+              </td>
+              <td>
                 {{ contractStatuses[contract.status] || contract.status }}
                 <small v-if="contract.releasedFromRound">
                   From Round {{ contract.releasedFromRound }}<template v-if="contract.releaseDate"> · {{ displayDate(contract.releaseDate) }}</template>
                 </small>
+                <small v-if="contract.settlement?.amount > 0">{{ displayCredits(contract.settlement.amount) }} settlement</small>
               </td>
               <td>
                 <BngButton v-if="contract.canRelease" accent="outlined" :disabled="!canChange"
@@ -129,6 +137,9 @@
           A reserve takes the seat from Season {{ pendingRelease.season }}, Round {{ pendingRelease.fromRound }} until a new driver signs.
         </p>
         <p v-else>The contract ends before its next unopened round.</p>
+        <p v-if="pendingRelease.buyout > 0">
+          {{ isPlayer ? 'You pay' : 'The team pays' }} {{ displayCredits(pendingRelease.buyout) }} for early release.
+        </p>
         <div class="ars-career-actions">
           <BngButton :disabled="!canChange" @click="releaseDriver">Confirm release</BngButton>
           <BngButton accent="outlined" @click="pendingRelease = null">Cancel</BngButton>
@@ -237,6 +248,7 @@ const record = computed(() => [
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" })
 const percentFormat = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 })
 const pointsFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
+const creditsFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 })
 
 watch(driverChoices, choices => {
   if (!choices.some(item => item.value === driverId.value)) {
@@ -302,6 +314,10 @@ function displayPercent(value) {
 
 function displayPoints(value) {
   return Number.isFinite(value) ? pointsFormat.format(value) : "0"
+}
+
+function displayCredits(value) {
+  return creditsFormat.format(value) + " cr"
 }
 
 function contractDates(contract) {

@@ -143,7 +143,7 @@ function M.playerRoster(roster, targetEntryId)
 end
 
 local function totals()
-  return {sessions = 0, starts = 0, wins = 0, podiums = 0, poles = 0, dnf = 0, points = 0}
+  return {sessions = 0, starts = 0, classifiedFinishes = 0, wins = 0, podiums = 0, poles = 0, dnf = 0, points = 0}
 end
 
 local function statistics()
@@ -158,6 +158,7 @@ local function addResult(totals, row, kind)
   if kind == "qualifying" and row.position == 1 then totals.poles = totals.poles + 1 end
   if kind == "race" or kind == "stageOverall" then
     totals.starts = totals.starts + 1
+    if row.status == "CLASSIFIED" then totals.classifiedFinishes = totals.classifiedFinishes + 1 end
     if row.status == "DNF" then totals.dnf = totals.dnf + 1 end
     if row.position == 1 then totals.wins = totals.wins + 1 end
     if row.position and row.position <= 3 then totals.podiums = totals.podiums + 1 end

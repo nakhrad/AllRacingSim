@@ -17,9 +17,13 @@
         @click="page = 'calendar'">Championships</BngButton>
       <BngButton :accent="page === 'career' ? 'main' : 'outlined'" :aria-pressed="page === 'career'"
         @click="openCareer()">Driver career</BngButton>
+      <BngButton v-if="series.career?.market" :accent="page === 'market' ? 'main' : 'outlined'" :aria-pressed="page === 'market'"
+        @click="page = 'market'">Driver market<template v-if="pendingOffers"> ({{ pendingOffers }})</template></BngButton>
     </nav>
-    <DriverCareerPanel v-if="!showChampionships" :career="series.career" :championships="championships"
+    <DriverCareerPanel v-if="page === 'career' && !showChampionships" :career="series.career" :championships="championships"
       :detail="detail" :can-change="canChange" :preferred-round="preferredRound" @action="perform" />
+    <DriverMarketPanel v-if="page === 'market' && series.career?.market" :market="series.career.market"
+      :championships="championships" :series-id="detail?.id" :can-change="canChange" @action="perform" />
 
     <section v-if="showChampionships && championships.length" class="ars-series-card" aria-labelledby="ars-series-calendar-title">
       <div class="ars-series-header">
@@ -257,6 +261,7 @@
 import { computed, reactive, ref, watch } from "vue"
 import { BngButton, BngDropdown, BngInput } from "@/common/components/base"
 import DriverCareerPanel from "./DriverCareerPanel.vue"
+import DriverMarketPanel from "./DriverMarketPanel.vue"
 import { formatTime } from "./formatTime.js"
 import { formatWeather, raceLengthLabel, raceStartProcedure } from "./weekendDisplay.js"
 
@@ -285,6 +290,7 @@ const renewDate = ref("")
 const list = value => Array.isArray(value) ? value : []
 const championships = computed(() => list(props.series.series))
 const showChampionships = computed(() => page.value === "calendar" || !championships.value.length)
+const pendingOffers = computed(() => list(props.series.career?.market?.offers).filter(offer => offer.status === "pending").length)
 const detail = computed(() => props.series.detail)
 const canChange = computed(() => props.canManage && !props.busy && props.series.canManage !== false)
 const championshipById = id => championships.value.find(item => item.id === id)

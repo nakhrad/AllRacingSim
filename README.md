@@ -53,6 +53,16 @@ Driver profiles carry results across series and seasons. Measured pace compares 
 
 Once a series finishes, schedule its next season. The calendar carries forward its round spacing and the same drivers remain available. Earlier seasons keep their own calendars, results and standings. New contracts can be signed for the next season.
 
+### Driver market
+
+Open **Series → Driver market** to review offers and set team goals. Teams use finishing targets, discipline experience, pace, consistency, and clean driving to evaluate a seat. Performance reviews start after three rounds with results for that driver. A first missed review brings a warning, and continued misses can lead to dismissal. Player offers show the evidence for the approach and can be accepted or declined. AI teams make their own decisions. Complete a round to trigger reviews and guest approaches for available race weeks.
+
+Use **Contact team** to ask about a guest drive or a season seat. A team that finds you suitable replies with an offer under **Your offers**. Teams can also hire AI drivers as guests outside their regular series, including co-driver seats at endurance events.
+
+Schedule the next season to open preseason negotiations at known dates. Teams can retain successful drivers or sign replacements. In-season openings can be filled while the regular preseason window is closed. Use the market switch to pause automatic decisions and keep managing contracts manually.
+
+Contracts specify a salary in career credits per completed contracted round. Team budgets cover committed pay and buyouts. Ending a contract early can require a buyout for the remaining term. The career balance shows earned salary, compensation and buyouts across seasons.
+
 ### Tournament templates and sporting rules
 
 In **Creator → Discipline**, pick a feeder or top-level template, then check its calendar, vehicles, and session settings. These are editable game tournaments with original names and a two-to-four-car field. Use the vehicle picker for an installed kart, open-wheeler, stock car, or rally build. The template's regulations link and scope note explain its reference and gaps.

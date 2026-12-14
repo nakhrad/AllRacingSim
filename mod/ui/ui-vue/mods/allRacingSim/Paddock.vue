@@ -425,6 +425,10 @@ async function runSeriesAction(action, value) {
     case "edit": method = "editSeries"; argument = JSON.stringify(value); break
     case "contract": method = "signSeriesContract"; argument = JSON.stringify(value); break
     case "releaseDriver": method = "releaseSeriesDriver"; argument = JSON.stringify(value); break
+    case "respondMarketOffer": method = "respondSeriesMarketOffer"; argument = JSON.stringify(value); break
+    case "approachMarketTeam": method = "approachSeriesMarketTeam"; argument = JSON.stringify(value); break
+    case "setMarketGoals": method = "setSeriesMarketGoals"; argument = JSON.stringify(value); break
+    case "setMarketEnabled": method = "setSeriesMarketEnabled"; argument = JSON.stringify({ enabled: value }); break
     case "renewSeason": method = "renewSeriesSeason"; argument = JSON.stringify(value); break
     case "viewSeason": method = "viewSeriesSeason"; argument = JSON.stringify(value); break
     case "player": method = "setPlayerSeries"; argument = value; break
